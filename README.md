@@ -3,9 +3,11 @@
 NEON is a personal assistant that runs on your own computer, powered by a
 local language model through [Ollama](https://ollama.com).
 
-This is the **text-only core**: you chat with Neon in the terminal, and for each message
-the model either replies directly or calls a *skill* (a tool) and then answers using the
-result. Voice, a GUI and OS automation come in later versions.
+You chat with Neon in the terminal, by typing or by voice. For each message the model
+either replies directly or calls a *skill* (a tool) and then answers using the result. In
+voice mode you press Enter and speak; Neon writes down what it heard, answers, prints the
+reply and reads it aloud. Speech recognition and the voice both run offline on your
+computer. A GUI and OS automation come in later versions.
 
 Built-in skills:
 
@@ -22,6 +24,16 @@ Built-in skills:
 ```mermaid
 flowchart LR
     user([You]) -- "types a message" --> cli["cli.py<br/>terminal chat"]
+    user -- "presses Enter and speaks" --> mic
+    subgraph voice ["neon.voice: voice mode (--voice)"]
+        mic["Microphone<br/>sounddevice"] -- "audio blocks" --> listen["listen()<br/>stops after 1 s of silence or 15 s"]
+        listen -- "recording" --> stt{{"SpeechToText"}}
+        stt --- whisper["FasterWhisperSTT<br/>offline Whisper model"]
+        tts{{"TextToSpeech"}} --- winvoice["WindowsSpeech<br/>built-in Windows voice"]
+    end
+    stt -- "what you said, as text" --> cli
+    cli -- "reply" --> tts
+    tts -- "spoken reply" --> user
     config[".env → neon.config"] -.-> cli
     cli --> agent["neon.core.Agent<br/>agent loop"]
     agent -- "history + skill schemas" --> llm{{"neon.llm.LLMProvider"}}
@@ -68,7 +80,13 @@ sequenceDiagram
   JSON-schema parameters, which are passed to the model.
 - **`neon/memory/`**: the conversation history, saved to `data/history.json` after every
   turn (atomically, so the file is never half-written).
-- **`cli.py`**: the terminal chat.
+- **`neon/voice/`**: voice mode. `audio.py` decides when you have finished speaking (it
+  measures the loudness of each short block of microphone audio, so it can be tested with
+  fake audio), `microphone.py` records with `sounddevice`, `stt.py` turns speech into text
+  with faster-whisper, `tts.py` speaks with the built-in Windows voice, `session.py` runs one
+  push-to-talk turn, and `check.py` is `--voice-check`. `mock.py` has `MockSTT`, `MockTTS`
+  and `FakeMicrophone` for the tests.
+- **`cli.py`**: the terminal chat (text and voice).
 
 ```text
 NEON/
@@ -79,8 +97,9 @@ NEON/
 │   ├── core/              agent loop, system prompt, wiring
 │   ├── llm/               provider interface, Ollama, mock, lenient JSON parsing
 │   ├── memory/            conversation history
-│   └── skills/            registry + built-in skills
-├── tests/                 pytest suite (no Ollama or network needed)
+│   ├── skills/            registry + built-in skills
+│   └── voice/             microphone, silence detection, speech-to-text, speech output
+├── tests/                 pytest suite (no Ollama, network, microphone or speaker needed)
 ├── .env.example           copy to .env
 └── pyproject.toml
 ```
@@ -151,7 +170,7 @@ python cli.py --provider mock
 ```
 
 ```text
-NEON v0.1.0 (text mode)
+NEON v0.2.0 (text mode)
 Model: mock (rule-based) | Data folder: C:\Users\you\NEON\data
 Using the offline mock provider: replies are simple rule-based answers.
 Type /help for commands, /exit to quit.
@@ -171,8 +190,161 @@ Goodbye.
 | `/reset` | Forgets the conversation so far (notes are kept)     |
 | `/exit`  | Quits (so do `/quit`, Ctrl+C and Ctrl+D / Ctrl+Z)    |
 
-Command-line options: `--provider ollama|mock`, `--model NAME`, `--env-file PATH`,
+Command-line options: `--provider ollama|mock`, `--model NAME`, `--voice` (talk to Neon, see
+[Voice](#voice)), `--voice-check` (test the microphone and speakers), `--env-file PATH`,
 `--debug` (show debug logs and tracebacks) and `--version`.
+
+## Voice
+
+In voice mode you press **Enter** on an empty line and speak. Neon stops listening when you
+pause for about a second (or after 15 seconds at most), shows what it heard, answers,
+prints the reply and reads it aloud. Typing still works at the same prompt, so you can mix
+both.
+
+- **Speech recognition** uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+  and runs offline on your computer. The speech model (`base.en` by default, about 145 MB)
+  is downloaded once, the first time, into `data\models`. After that, voice works without
+  internet.
+- **Speech output** uses the voices built into Windows, so there is nothing extra to
+  install. On macOS Neon uses `say`, and on Linux `espeak-ng` when it is installed. If no
+  voice is available, replies are only printed.
+
+### Set up voice on Windows
+
+Open PowerShell the normal way: Start menu, type `PowerShell`, press Enter. Do **not**
+choose "Run as administrator". Nothing here needs it, and files created as administrator
+can cause permission problems later. Then run these lines one at a time:
+
+1. Go to the NEON folder:
+
+   ```powershell
+   cd $HOME\NEON
+   ```
+
+2. Get the latest code:
+
+   ```powershell
+   git pull
+   ```
+
+3. Turn on Neon's virtual environment:
+
+   ```powershell
+   .venv\Scripts\Activate.ps1
+   ```
+
+   If PowerShell says that running scripts is disabled, run
+   `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then try again.
+
+4. Install the voice packages (about 85 MB). They are all prebuilt for Windows, so nothing
+   is compiled:
+
+   ```powershell
+   python -m pip install -e ".[voice]"
+   ```
+
+5. Test the microphone, the speech model and the voice. The first run also downloads the
+   speech model:
+
+   ```powershell
+   python cli.py --voice-check
+   ```
+
+6. Talk to Neon:
+
+   ```powershell
+   python cli.py --voice
+   ```
+
+   No Ollama yet? `python cli.py --voice --provider mock` works too.
+
+Your existing `.env` keeps working, because every voice setting is optional. `.env.example`
+lists them all with explanations.
+
+### The voice check
+
+`python cli.py --voice-check` lists your microphones, says "NEON voice check" aloud,
+records 3 seconds (say "testing one two three" when it asks), and shows what it heard. Each
+line starts with `PASS`, `FAIL` or `SKIP`, and every `FAIL` is followed by a `Fix:` line
+that says what to do. It looks like this:
+
+```text
+NEON voice check
+Settings: speech model base.en, microphone system default, speech threshold 0.01
+PASS  Voice packages: faster-whisper 1.2.1, sounddevice 0.5.6, numpy 2.5.3
+PASS  Microphones: 3 found
+      0: Microsoft Sound Mapper - Input
+      1: Microphone Array (Realtek(R) Au (default)
+      2: Headset Microphone (USB Audio)
+      To use another one, set NEON_MIC_DEVICE in .env to its number or part of its name.
+PASS  Speaker: said "NEON voice check" with Windows speech
+      If you heard nothing, turn up the volume and check the output device (Windows Settings > System > Sound > Output).
+      Voices: Microsoft David Desktop, Microsoft Zira Desktop (choose one with NEON_TTS_VOICE in .env)
+PASS  Speech model: base.en loaded in 1.4 s
+      Recording 3 seconds from Microphone Array (Realtek(R) Au (system default): say "testing one two three" now...
+PASS  Microphone level: 3.0 s recorded (loudest 0.15, background 0.002, speech threshold 0.01)
+PASS  Heard: "Testing one, two, three."
+All checks passed. Start voice mode with: python cli.py --voice
+```
+
+If background noise is a problem, the check suggests a value for `NEON_SPEECH_THRESHOLD`.
+
+### Change the speech model
+
+Bigger models understand you better (especially with an accent or background noise) but
+take longer to answer. Open `.env` in Notepad:
+
+```powershell
+notepad .env
+```
+
+Add or change this line, then save:
+
+```text
+NEON_STT_MODEL=small.en
+```
+
+Run `python cli.py --voice-check` again: it downloads the new model once and tests it.
+
+| `NEON_STT_MODEL` | Download | Notes                                               |
+| ---------------- | -------- | --------------------------------------------------- |
+| `tiny.en`        | 75 MB    | Fastest, makes the most mistakes                    |
+| `base.en`        | 145 MB   | Default: quick and good for short requests          |
+| `small.en`       | 485 MB   | More accurate, a little slower; a good upgrade      |
+| `medium.en`      | 1.5 GB   | Even more accurate, slow on a laptop without a GPU  |
+| `turbo`          | 1.6 GB   | Most accurate, many languages, slow on a laptop     |
+
+Models ending in `.en` understand English only. To speak another language, use a model
+without `.en` (for example `small`) and set `NEON_STT_LANGUAGE` to its code (for example
+`hi` for Hindi), or to `auto`.
+
+To try a model for one PowerShell window only, without editing `.env`:
+
+```powershell
+$env:NEON_STT_MODEL = "small.en"
+```
+
+### How a spoken request flows
+
+```mermaid
+sequenceDiagram
+    participant U as You
+    participant C as cli.py
+    participant M as Microphone
+    participant S as Speech-to-text
+    participant A as Agent
+    participant T as Text-to-speech
+    U->>C: Enter on an empty line
+    C->>M: listen
+    U->>M: "add a note call mom tomorrow"
+    M-->>C: audio, until 1 s of silence
+    C->>S: transcribe the recording
+    S-->>C: Add a note call mom tomorrow.
+    C->>A: same as a typed message
+    A-->>C: Saved note #1: call mom tomorrow.
+    C->>T: speak the reply
+    T-->>U: the reply, read aloud
+```
 
 ## Configuration
 
@@ -189,6 +361,20 @@ settings never get committed.
 | `NEON_DATA_DIR`  | `data`                   | Notes and history; relative to the `.env` file's folder    |
 | `NEON_MAX_STEPS` | `6`                      | Max model calls per message (guards against tool loops)    |
 
+Voice settings (all optional):
+
+| Variable                  | Default   | Meaning                                                           |
+| ------------------------- | --------- | ----------------------------------------------------------------- |
+| `NEON_STT_MODEL`          | `base.en` | Speech model (see [Change the speech model](#change-the-speech-model)) |
+| `NEON_STT_LANGUAGE`       | `en`      | Language code you speak, or `auto`; must be `en` for `.en` models |
+| `NEON_MIC_DEVICE`         | (blank)   | Microphone number or part of its name; blank means the default    |
+| `NEON_SILENCE_SECONDS`    | `1.0`     | Pause that ends a spoken request (0.3 to 5 seconds)               |
+| `NEON_MAX_LISTEN_SECONDS` | `15`      | Longest spoken request (3 to 120 seconds)                         |
+| `NEON_SPEECH_THRESHOLD`   | `0.01`    | Microphone level that counts as speech (`--voice-check` suggests one) |
+| `NEON_TTS`                | `auto`    | `auto` reads replies aloud, `off` only prints them                |
+| `NEON_TTS_VOICE`          | (blank)   | Part of a voice name, for example `Zira`; blank means the default |
+| `NEON_TTS_RATE`           | `0`       | Speaking speed from -10 (slow) to 10 (fast)                       |
+
 ## Running the tests
 
 ```bash
@@ -198,6 +384,12 @@ python -m pytest
 The suite uses `MockProvider` and a fake Ollama server (`httpx.MockTransport`), so it
 needs neither Ollama nor network access. It covers the agent loop, every skill, skill
 auto-registration, memory persistence, config loading, the Ollama provider and the CLI.
+
+Voice is tested with generated audio (tones, silence and noise played through a
+`FakeMicrophone`), `MockSTT` and `MockTTS`, so no microphone, speaker or speech model is
+needed: silence detection, the 15-second limit, the push-to-talk loop end to end, the
+voice check, and every error message. A few speech-to-text tests need `numpy`, so they are
+skipped unless the voice extra is installed.
 
 ## Adding a new skill
 
@@ -268,12 +460,32 @@ The rules:
 - **The model ignores skills or calls the wrong one**: small models vary; try `qwen3:4b`.
 - **Something looks wrong**: run `python cli.py --debug` for detailed logs.
 
+Voice:
+
+- **"Voice mode needs extra packages"**: run `python -m pip install -e ".[voice]"` in the
+  NEON folder, with the virtual environment turned on.
+- **"DLL load failed"**: install the Microsoft Visual C++ Redistributable (x64) from
+  <https://aka.ms/vs/17/release/vc_redist.x64.exe>, then open a new PowerShell window.
+- **Neon hears nothing, or the microphone sends only silence**: open Windows Settings >
+  Privacy & security > Microphone and turn on "Microphone access" and "Let desktop apps
+  access your microphone". Check that the microphone is not muted, then run
+  `python cli.py --voice-check`.
+- **Neon keeps listening after you stop talking**: background noise is louder than
+  `NEON_SPEECH_THRESHOLD`. Run `python cli.py --voice-check` and use the value it suggests.
+- **Neon cuts you off mid-sentence**: raise `NEON_SILENCE_SECONDS` (for example to `1.5`).
+- **Neon mishears you**: try `NEON_STT_MODEL=small.en`, and speak close to the microphone.
+- **The first voice start is slow**: the speech model is being downloaded (once).
+- **You hear no reply**: check the volume and the output device, or pick another voice with
+  `NEON_TTS_VOICE`. Set `NEON_TTS=off` to only print replies.
+
 ## Your data
 
 Notes live in `data/notes.json` and the conversation history in `data/history.json`
-(both ignored by git). If a file is ever damaged, Neon moves it aside as
+(both ignored by git). Downloaded speech models are kept in `data/models`; delete that
+folder to free the space. Recordings are never saved: audio stays in memory only until it
+has been turned into text. If a file is ever damaged, Neon moves it aside as
 `<name>.corrupt-<timestamp>` and starts fresh instead of failing.
 
 ## Roadmap
 
-Voice input and output, a GUI, OS automation, and a real web-search provider.
+A wake word, a GUI, OS automation, and a real web-search provider.

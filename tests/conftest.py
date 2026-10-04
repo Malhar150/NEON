@@ -17,6 +17,15 @@ NEON_ENV_VARS = (
     "NEON_MAX_STEPS",
     "OLLAMA_HOST",
     "OLLAMA_TIMEOUT",
+    "NEON_STT_MODEL",
+    "NEON_STT_LANGUAGE",
+    "NEON_MIC_DEVICE",
+    "NEON_SILENCE_SECONDS",
+    "NEON_MAX_LISTEN_SECONDS",
+    "NEON_SPEECH_THRESHOLD",
+    "NEON_TTS",
+    "NEON_TTS_VOICE",
+    "NEON_TTS_RATE",
 )
 FIXED_NOW = datetime(2026, 10, 4, 18, 30, 15, tzinfo=timezone(timedelta(hours=2)))
 

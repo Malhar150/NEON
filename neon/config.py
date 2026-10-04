@@ -11,9 +11,10 @@ Settings are resolved in this order (first match wins):
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
@@ -30,9 +31,79 @@ DEFAULT_MAX_STEPS = 6
 DEFAULT_TIMEOUT = 120.0
 OLLAMA_DEFAULT_PORT = 11434
 
+# Voice (see neon/voice/). The speech models are those of faster-whisper; a model
+# can also be given as a Hugging Face repository id ("org/name") or a folder path.
+STT_MODELS = (
+    "tiny.en",
+    "tiny",
+    "base.en",
+    "base",
+    "small.en",
+    "small",
+    "medium.en",
+    "medium",
+    "large-v1",
+    "large-v2",
+    "large-v3",
+    "large",
+    "distil-small.en",
+    "distil-medium.en",
+    "distil-large-v2",
+    "distil-large-v3",
+    "distil-large-v3.5",
+    "large-v3-turbo",
+    "turbo",
+)
+TTS_MODES = ("auto", "off")
+DEFAULT_STT_MODEL = "base.en"
+DEFAULT_STT_LANGUAGE = "en"
+DEFAULT_SILENCE_SECONDS = 1.0
+DEFAULT_MAX_LISTEN_SECONDS = 15.0
+DEFAULT_SPEECH_THRESHOLD = 0.01
+DEFAULT_TTS = "auto"
+DEFAULT_TTS_RATE = 0
+
+_TTS_ALIASES = {
+    "auto": "auto",
+    "on": "auto",
+    "yes": "auto",
+    "true": "auto",
+    "1": "auto",
+    "off": "off",
+    "no": "off",
+    "false": "off",
+    "0": "off",
+    "none": "off",
+}
+_LANGUAGE_RE = re.compile(r"^[a-z]{2,3}$")
+
 
 class ConfigError(ValueError):
     """An invalid configuration value. The message is meant for the user."""
+
+
+@dataclass(frozen=True)
+class VoiceSettings:
+    """Settings for voice mode (``python cli.py --voice``)."""
+
+    #: faster-whisper model name, Hugging Face repository id, or model folder.
+    stt_model: str = DEFAULT_STT_MODEL
+    #: Language code for speech recognition, or "auto" to detect it.
+    stt_language: str = DEFAULT_STT_LANGUAGE
+    #: Microphone number or part of its name; None means the system default.
+    mic_device: int | str | None = None
+    #: Seconds of silence after speech that end a recording.
+    silence_seconds: float = DEFAULT_SILENCE_SECONDS
+    #: Hard limit for one recording, in seconds.
+    max_listen_seconds: float = DEFAULT_MAX_LISTEN_SECONDS
+    #: Microphone level (RMS, 0 to 1) that counts as speech.
+    speech_threshold: float = DEFAULT_SPEECH_THRESHOLD
+    #: "auto" speaks replies with the system voice; "off" only prints them.
+    tts: str = DEFAULT_TTS
+    #: Part of the name of the system voice to use; empty means the default voice.
+    tts_voice: str = ""
+    #: Speaking rate from -10 (slow) to 10 (fast); 0 is normal.
+    tts_rate: int = DEFAULT_TTS_RATE
 
 
 @dataclass(frozen=True)
@@ -45,11 +116,17 @@ class Settings:
     data_dir: Path = Path(DEFAULT_DATA_DIR)
     max_steps: int = DEFAULT_MAX_STEPS
     request_timeout: float = DEFAULT_TIMEOUT
+    voice: VoiceSettings = field(default_factory=VoiceSettings)
 
     @property
     def history_file(self) -> Path:
         """Where the conversation history is stored."""
         return self.data_dir / "history.json"
+
+    @property
+    def models_dir(self) -> Path:
+        """Where downloaded speech models are stored."""
+        return self.data_dir / "models"
 
 
 def load_settings(
@@ -110,6 +187,64 @@ def load_settings(
         data_dir=data_dir,
         max_steps=_parse_int("NEON_MAX_STEPS", get("NEON_MAX_STEPS"), DEFAULT_MAX_STEPS, 1, 50),
         request_timeout=_parse_float("OLLAMA_TIMEOUT", get("OLLAMA_TIMEOUT"), DEFAULT_TIMEOUT),
+        voice=_voice_settings(get),
+    )
+
+
+def _voice_settings(get: Callable[[str], str | None]) -> VoiceSettings:
+    stt_model = get("NEON_STT_MODEL") or DEFAULT_STT_MODEL
+    if stt_model.lower() in STT_MODELS:
+        stt_model = stt_model.lower()
+    elif not any(sep in stt_model for sep in "/\\"):
+        raise ConfigError(
+            f"NEON_STT_MODEL must be one of: {', '.join(STT_MODELS)}, or a model folder "
+            f"(got {stt_model!r})"
+        )
+    language = (get("NEON_STT_LANGUAGE") or DEFAULT_STT_LANGUAGE).lower()
+    if language != "auto" and not _LANGUAGE_RE.match(language):
+        raise ConfigError(
+            f"NEON_STT_LANGUAGE must be a language code such as en or hi, or auto (got {language!r})"
+        )
+    if stt_model.endswith(".en") and language != "en":
+        multilingual = stt_model[:-3] if stt_model[:-3] in STT_MODELS else "small"
+        raise ConfigError(
+            f"NEON_STT_MODEL={stt_model} only understands English; set NEON_STT_LANGUAGE=en "
+            f"or pick a multilingual model such as {multilingual}"
+        )
+
+    mic = get("NEON_MIC_DEVICE")
+    mic_device: int | str | None = int(mic) if mic is not None and mic.isdigit() else mic
+
+    silence = _parse_number(
+        "NEON_SILENCE_SECONDS", get("NEON_SILENCE_SECONDS"), DEFAULT_SILENCE_SECONDS, 0.3, 5.0
+    )
+    max_listen = _parse_number(
+        "NEON_MAX_LISTEN_SECONDS", get("NEON_MAX_LISTEN_SECONDS"), DEFAULT_MAX_LISTEN_SECONDS, 3.0, 120.0
+    )
+    if silence >= max_listen:
+        raise ConfigError(
+            f"NEON_SILENCE_SECONDS ({silence:g}) must be shorter than "
+            f"NEON_MAX_LISTEN_SECONDS ({max_listen:g})"
+        )
+    threshold = _parse_number(
+        "NEON_SPEECH_THRESHOLD", get("NEON_SPEECH_THRESHOLD"), DEFAULT_SPEECH_THRESHOLD, 0.0001, 0.5
+    )
+
+    raw_tts = (get("NEON_TTS") or DEFAULT_TTS).lower()
+    tts = _TTS_ALIASES.get(raw_tts)
+    if tts is None:
+        raise ConfigError(f"NEON_TTS must be one of: {', '.join(TTS_MODES)} (got {raw_tts!r})")
+
+    return VoiceSettings(
+        stt_model=stt_model,
+        stt_language=language,
+        mic_device=mic_device,
+        silence_seconds=silence,
+        max_listen_seconds=max_listen,
+        speech_threshold=threshold,
+        tts=tts,
+        tts_voice=get("NEON_TTS_VOICE") or "",
+        tts_rate=_parse_int("NEON_TTS_RATE", get("NEON_TTS_RATE"), DEFAULT_TTS_RATE, -10, 10),
     )
 
 
@@ -154,6 +289,20 @@ def _parse_int(key: str, value: str | None, default: int, minimum: int, maximum:
         raise ConfigError(f"{key} must be a whole number (got {value!r})") from None
     if not minimum <= number <= maximum:
         raise ConfigError(f"{key} must be between {minimum} and {maximum} (got {number})")
+    return number
+
+
+def _parse_number(
+    key: str, value: str | None, default: float, minimum: float, maximum: float
+) -> float:
+    if value is None:
+        return default
+    try:
+        number = float(value)
+    except ValueError:
+        raise ConfigError(f"{key} must be a number (got {value!r})") from None
+    if not minimum <= number <= maximum:  # also rejects nan
+        raise ConfigError(f"{key} must be between {minimum:g} and {maximum:g} (got {value!r})")
     return number
 
 
