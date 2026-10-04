@@ -1,6 +1,6 @@
 # NEON
 
-NEON is a Jarvis-style personal assistant that runs on your own computer, powered by a
+NEON is a personal assistant that runs on your own computer, powered by a
 local language model through [Ollama](https://ollama.com).
 
 This is the **text-only core**: you chat with Neon in the terminal, and for each message
