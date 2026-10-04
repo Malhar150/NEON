@@ -193,7 +193,9 @@ def load_settings(
 
 def _voice_settings(get: Callable[[str], str | None]) -> VoiceSettings:
     stt_model = get("NEON_STT_MODEL") or DEFAULT_STT_MODEL
-    if stt_model not in STT_MODELS and not any(sep in stt_model for sep in "/\\"):
+    if stt_model.lower() in STT_MODELS:
+        stt_model = stt_model.lower()
+    elif not any(sep in stt_model for sep in "/\\"):
         raise ConfigError(
             f"NEON_STT_MODEL must be one of: {', '.join(STT_MODELS)}, or a model folder "
             f"(got {stt_model!r})"
@@ -204,9 +206,10 @@ def _voice_settings(get: Callable[[str], str | None]) -> VoiceSettings:
             f"NEON_STT_LANGUAGE must be a language code such as en or hi, or auto (got {language!r})"
         )
     if stt_model.endswith(".en") and language != "en":
+        multilingual = stt_model[:-3] if stt_model[:-3] in STT_MODELS else "small"
         raise ConfigError(
             f"NEON_STT_MODEL={stt_model} only understands English; set NEON_STT_LANGUAGE=en "
-            f"or pick a multilingual model such as {stt_model[:-3]}"
+            f"or pick a multilingual model such as {multilingual}"
         )
 
     mic = get("NEON_MIC_DEVICE")
