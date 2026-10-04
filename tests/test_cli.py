@@ -1,0 +1,234 @@
+"""The terminal chat, run in-process and as a real subprocess (MockProvider only)."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+import pytest
+
+import cli
+from neon.config import Settings
+from neon.core import build_agent
+from neon.llm import MockProvider, OllamaProvider
+from tests.conftest import ROOT
+
+
+def run_cli(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    lines: list[str],
+    *extra_args: str,
+) -> tuple[int, str, str]:
+    monkeypatch.setenv("NEON_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("".join(line + "\n" for line in lines)))
+    args = ["--env-file", str(tmp_path / "missing.env"), *extra_args]
+    if "--provider" not in extra_args:
+        args += ["--provider", "mock"]
+    code = cli.main(args)
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_scripted_session(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, fixed_now: datetime
+) -> None:
+    code, out, err = run_cli(
+        monkeypatch,
+        capsys,
+        tmp_path,
+        [
+            "what time is it?",
+            "calculate (2 + 3) * 4",
+            "add note buy milk",
+            "list my notes",
+            "search for python news",
+            "/reset",
+            "/exit",
+            "this line is never read",
+        ],
+    )
+    assert code == 0
+    assert "NEON v0.1.0 (text mode)" in out
+    assert "Model: mock (rule-based)" in out
+    assert "Neon> It is Sunday, 4 October 2026, 18:30 local time" in out
+    assert '  [skill] calculator {"expression": "(2 + 3) * 4"}' in out
+    assert "Neon> (2 + 3) * 4 = 20" in out
+    assert "Neon> Saved note #1: buy milk" in out
+    assert "1. buy milk (added " in out
+    assert "Neon> Web search is not connected yet" in out
+    assert "Conversation history cleared. Your notes are kept." in out
+    assert out.rstrip().endswith("Goodbye.")
+    assert "never read" not in out
+    assert "Traceback" not in out + err
+
+    data = tmp_path / "data"
+    notes = json.loads((data / "notes.json").read_text(encoding="utf-8"))
+    assert [note["text"] for note in notes["notes"]] == ["buy milk"]
+    history = json.loads((data / "history.json").read_text(encoding="utf-8"))
+    assert history["messages"] == []
+
+
+def test_history_persists_between_runs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    run_cli(monkeypatch, capsys, tmp_path, ["calculate 1+1", "/exit"])
+    history = json.loads((tmp_path / "data" / "history.json").read_text(encoding="utf-8"))
+    assert [m["role"] for m in history["messages"]] == ["user", "assistant", "tool", "assistant"]
+
+
+def test_help_and_unknown_commands(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, out, _ = run_cli(monkeypatch, capsys, tmp_path, ["/help", "/HELP extra", "/dance", "", "   ", "/quit"])
+    assert code == 0
+    assert out.count("Commands:") == 2
+    for text in ("/help", "/reset", "/exit", "Skills Neon can use:", "calculator", "add_note", "web_search"):
+        assert text in out
+    assert "Unknown command /dance. Type /help to see the commands." in out
+
+
+def test_end_of_input_exits_cleanly(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, out, _ = run_cli(monkeypatch, capsys, tmp_path, [])
+    assert code == 0
+    assert out.rstrip().endswith("Goodbye.")
+
+
+def test_env_file_is_used(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    env = tmp_path / "project" / ".env"
+    env.parent.mkdir()
+    env.write_text("NEON_PROVIDER=mock\nNEON_DATA_DIR=my-data\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("add note from env\n/exit\n"))
+    assert cli.main(["--env-file", str(env)]) == 0
+    out = capsys.readouterr().out
+    assert "Using the offline mock provider" in out
+    assert (tmp_path / "project" / "my-data" / "notes.json").exists()
+
+
+def test_configuration_errors_are_reported_without_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("NEON_MAX_STEPS", "lots")
+    code, out, err = run_cli(monkeypatch, capsys, tmp_path, ["hi"])
+    assert code == 2
+    assert "Configuration error: NEON_MAX_STEPS must be a whole number" in err
+    assert "Traceback" not in out + err
+
+
+def test_startup_failure_is_reported(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def explode(settings: Settings) -> None:
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(cli, "build_agent", lambda settings, provider=None: explode(settings))
+    code, _, err = run_cli(monkeypatch, capsys, tmp_path, ["hi"])
+    assert code == 1
+    assert "Could not start Neon: disk on fire" in err
+
+
+def test_unreachable_ollama_gives_a_clear_message(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    def offline_ollama(settings: Settings) -> OllamaProvider:
+        return OllamaProvider(
+            model=settings.model, host=settings.ollama_host, transport=httpx.MockTransport(refuse)
+        )
+
+    monkeypatch.setattr(cli, "create_provider", offline_ollama)
+    code, out, err = run_cli(monkeypatch, capsys, tmp_path, ["hello", "/exit"], "--provider", "ollama")
+    assert code == 0
+    assert "Model: ollama (llama3.2)" in out
+    assert "Warning: Can't reach Ollama at http://127.0.0.1:11434" in out
+    assert "Neon> Can't reach Ollama at http://127.0.0.1:11434" in out
+    assert "NEON_PROVIDER=mock" in out
+    assert "Traceback" not in out + err
+    history = tmp_path / "data" / "history.json"
+    assert not history.exists() or json.loads(history.read_text(encoding="utf-8"))["messages"] == []
+
+
+def test_unexpected_errors_keep_the_chat_alive(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    replies = iter([RuntimeError("kaboom"), "recovered"])
+
+    def flaky(settings: Settings) -> MockProvider:
+        def respond(messages: object, tools: object) -> object:
+            return next(replies)
+
+        return MockProvider(responder=respond)
+
+    monkeypatch.setattr(cli, "create_provider", flaky)
+    code, out, err = run_cli(monkeypatch, capsys, tmp_path, ["one", "two", "/exit"])
+    assert code == 0
+    assert "Neon> Sorry, something went wrong: kaboom" in out
+    assert "Neon> recovered" in out
+    assert "Traceback" not in out + err
+
+
+def test_ctrl_c_at_the_prompt_exits(tmp_path: Path) -> None:
+    agent = build_agent(Settings(provider="mock", data_dir=tmp_path))
+    written: list[str] = []
+
+    def read(prompt: str) -> str:
+        raise KeyboardInterrupt
+
+    assert cli.run_repl(agent, read=read, write=written.append) == 0
+    assert written[-1] == "Goodbye."
+
+
+def test_ctrl_c_during_a_reply_is_survivable(tmp_path: Path) -> None:
+    agent = build_agent(
+        Settings(provider="mock", data_dir=tmp_path),
+        provider=MockProvider([KeyboardInterrupt(), "back again"]),
+    )
+    inputs = iter(["first", "second", "/exit"])
+    written: list[str] = []
+    assert cli.run_repl(agent, read=lambda prompt: next(inputs), write=written.append) == 0
+    assert "(interrupted)" in written
+    assert "Neon> back again" in written
+
+
+def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as info:
+        cli.main(["--version"])
+    assert info.value.code == 0
+    assert "NEON 0.1.0" in capsys.readouterr().out
+
+
+def test_cli_as_a_subprocess(tmp_path: Path) -> None:
+    """Run ``python cli.py`` exactly as a user would, from another folder."""
+    env = {
+        **os.environ,
+        "NEON_PROVIDER": "mock",
+        "NEON_DATA_DIR": str(tmp_path / "data"),
+        "PYTHONIOENCODING": "utf-8",
+    }
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / "cli.py"), "--env-file", str(tmp_path / "missing.env")],
+        input="what is 6*7?\nadd note café ☕\nlist notes\n/help\n/reset\n/exit\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        cwd=tmp_path,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "Neon> 6*7 = 42" in completed.stdout
+    assert "Neon> Saved note #1: café ☕" in completed.stdout
+    assert "Conversation history cleared." in completed.stdout
+    assert "Goodbye." in completed.stdout
+    assert "Traceback" not in completed.stdout + completed.stderr
