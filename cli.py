@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Chat with NEON in the terminal.
+"""Chat with NEON in the terminal, by typing or by voice.
 
     python cli.py                    # use the settings in .env
     python cli.py --provider mock    # try Neon without Ollama
+    python cli.py --voice            # press Enter, speak, and hear the reply
+    python cli.py --voice-check      # test the microphone, speech model and voice
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ from neon import __version__
 from neon.config import PROVIDERS, ConfigError, load_settings
 from neon.core import Agent, SkillCallRecord, build_agent
 from neon.llm import create_provider
+from neon.voice import VoiceDependencyError, VoiceError, VoiceSession, create_voice_session
+from neon.voice.check import run_voice_check
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 PROMPT = "You> "
@@ -31,6 +35,7 @@ COMMANDS = (
     ("/reset", "Forget the conversation so far (your notes are kept)"),
     ("/exit", "Quit Neon (also /quit, Ctrl+C or Ctrl+D)"),
 )
+VOICE_HINT = "Press Enter and speak (Neon stops listening when you pause), or type a message."
 
 log = logging.getLogger("neon.cli")
 
@@ -53,8 +58,26 @@ def main(argv: list[str] | None = None) -> int:
         print("Check your .env file (see .env.example).", file=sys.stderr)
         return 2
 
+    if args.voice_check:
+        try:
+            return run_voice_check(settings)
+        except KeyboardInterrupt:
+            print("")
+            print("Voice check cancelled.")
+            return 1
+
+    voice: VoiceSession | None = None
+    if args.voice:
+        try:
+            voice = create_voice_session(settings)
+        except Exception as exc:  # noqa: BLE001 - a missing extra or a bad microphone setting
+            if args.debug and not isinstance(exc, VoiceError):
+                raise
+            print(_voice_start_failure(exc), file=sys.stderr)
+            return 1
+
     try:
-        agent = build_agent(settings, provider=create_provider(settings))
+        agent = build_agent(settings, provider=create_provider(settings), voice=voice is not None)
     except Exception as exc:  # noqa: BLE001 - show a message, not a traceback
         if args.debug:
             raise
@@ -62,14 +85,28 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        print(f"NEON v{__version__} (text mode)")
+        print(f"NEON v{__version__} ({'voice' if voice is not None else 'text'} mode)")
         print(f"Model: {agent.provider.describe()} | Data folder: {settings.data_dir}")
         if settings.provider == "mock":
             print("Using the offline mock provider: replies are simple rule-based answers.")
         for warning in agent.provider.health_check():
             print(f"Warning: {warning}")
+        if voice is not None:
+            print(voice.describe())
+            try:
+                voice.start(print)
+            except KeyboardInterrupt:
+                print("")
+                print("Goodbye.")
+                return 0
+            except Exception as exc:  # noqa: BLE001 - e.g. the model download failed
+                if args.debug and not isinstance(exc, VoiceError):
+                    raise
+                print(_voice_start_failure(exc), file=sys.stderr)
+                return 1
+            print(VOICE_HINT)
         print("Type /help for commands, /exit to quit.")
-        return run_repl(agent)
+        return run_repl(agent, voice=voice)
     finally:
         agent.provider.close()
 
@@ -79,8 +116,13 @@ def run_repl(
     *,
     read: Callable[[str], str] = input,
     write: Callable[[str], None] = print,
+    voice: VoiceSession | None = None,
 ) -> int:
-    """The read-eval-print loop. Returns the process exit code."""
+    """The read-eval-print loop. Returns the process exit code.
+
+    With ``voice``, an empty line starts listening (push-to-talk) and every
+    reply is also spoken. Typed messages work the same in both modes.
+    """
     while True:
         try:
             line = read(PROMPT)
@@ -90,15 +132,19 @@ def run_repl(
             return 0
         text = line.strip()
         if not text:
-            continue
-
-        if text.startswith("/"):
+            if voice is None:
+                continue
+            heard = _listen(voice, write)
+            if not heard:
+                continue
+            text = heard
+        elif text.startswith("/"):
             command = text.split()[0].lower()
             if command in ("/exit", "/quit"):
                 write("Goodbye.")
                 return 0
             if command == "/help":
-                write(help_text(agent))
+                write(help_text(agent, voice=voice is not None))
             elif command == "/reset":
                 agent.reset()
                 write("Conversation history cleared. Your notes are kept.")
@@ -113,16 +159,49 @@ def run_repl(
             continue
         except Exception as exc:  # noqa: BLE001 - keep the chat alive
             log.debug("The turn failed", exc_info=True)
-            write(f"{REPLY_PREFIX}Sorry, something went wrong: {exc}")
+            _reply(f"Sorry, something went wrong: {exc}", write, voice)
             continue
         for call in result.skill_calls:
             write(format_skill_call(call))
-        write(f"{REPLY_PREFIX}{result.reply}")
+        _reply(result.reply, write, voice)
 
 
-def help_text(agent: Agent) -> str:
+def _listen(voice: VoiceSession, write: Callable[[str], None]) -> str | None:
+    """One push-to-talk turn. Never raises (except to quit), so the chat stays alive."""
+    try:
+        return voice.listen(write)
+    except KeyboardInterrupt:
+        write("  (stopped listening)")
+    except Exception as exc:  # noqa: BLE001 - keep the chat alive
+        log.debug("Listening failed", exc_info=True)
+        write(f"  Sorry, voice input failed: {exc}")
+    return None
+
+
+def _reply(text: str, write: Callable[[str], None], voice: VoiceSession | None) -> None:
+    write(f"{REPLY_PREFIX}{text}")
+    if voice is None:
+        return
+    try:
+        voice.speak(text, write)
+    except KeyboardInterrupt:
+        write("  (stopped speaking)")
+    except Exception as exc:  # noqa: BLE001 - keep the chat alive
+        log.debug("Speaking failed", exc_info=True)
+        write(f"  Sorry, speaking failed: {exc}")
+
+
+def _voice_start_failure(exc: BaseException) -> str:
+    if isinstance(exc, VoiceDependencyError):
+        return str(exc)  # already one complete line with the fix (the install command)
+    return f"Could not start voice mode: {exc}"
+
+
+def help_text(agent: Agent, *, voice: bool = False) -> str:
     lines = ["Commands:"]
     lines += [f"  {name:<8}{description}" for name, description in COMMANDS]
+    if voice:
+        lines.append(f"  {'Enter':<8}Talk: press Enter on an empty line, then speak")
     lines.append("")
     lines.append("Skills Neon can use:")
     skills = list(agent.skills)
@@ -152,6 +231,17 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--provider", choices=PROVIDERS, help="override NEON_PROVIDER for this run"
     )
     parser.add_argument("--model", help="override NEON_MODEL for this run")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--voice",
+        action="store_true",
+        help="talk to Neon: press Enter, speak, and hear the reply (needs the voice extra)",
+    )
+    mode.add_argument(
+        "--voice-check",
+        action="store_true",
+        help="test the microphone, speech recognition and speech output, then exit",
+    )
     parser.add_argument(
         "--env-file",
         default=str(PROJECT_ROOT / ".env"),
