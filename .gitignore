@@ -1,0 +1,33 @@
+# Secrets and local configuration (copy .env.example to .env)
+.env
+.env.*
+!.env.example
+
+# Neon runtime data (notes, conversation history)
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editors and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
