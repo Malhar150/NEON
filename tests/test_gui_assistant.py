@@ -36,6 +36,7 @@ from neon.gui.states import IDLE, LISTENING, SPEAKING, THINKING
 from neon.gui.worker import BackgroundWorker, InlineWorker
 from neon.llm import LLMConnectionError, LLMProvider, MockProvider
 from neon.llm.base import LLMResponse, Message, ToolSchema
+from neon.logs import details_hint, log_file
 from neon.skills.registry import SkillResult
 from neon.voice import VoiceSession
 from neon.voice.audio import AudioStream, ListenSettings, Microphone
@@ -194,7 +195,7 @@ def test_help_lists_commands_keys_and_skills(tmp_path: Path) -> None:
     assistant.send_text("/help")
     help_text = lines(assistant, NEON)[-1]
     assert "/reset" in help_text and "/exit" in help_text
-    assert "Ctrl+Space" in help_text
+    assert "F2 or Ctrl+Space" in help_text
     assert "calculator:" in help_text and "add_note:" in help_text
 
 
@@ -254,16 +255,53 @@ def test_push_to_talk_end_to_end(tmp_path: Path, fixed_now: datetime) -> None:
     assert assistant.agent.system_prompt != DEFAULT_SYSTEM_PROMPT
 
 
-def test_nothing_heard(tmp_path: Path) -> None:
+def test_nothing_heard_is_a_red_bubble_with_the_fix(tmp_path: Path) -> None:
     assistant = make(tmp_path, voice=voice_session([noise(8.0)]))
     assistant.toggle_listening()
     settle(assistant)
-    assert lines(assistant, INFO)[-1] == wording.NOTHING_HEARD
-    assert assistant.status == wording.short_status(wording.NOTHING_HEARD)
-    assert assistant.status_tone == TONE_INFO
+    problem = lines(assistant, ERROR)[-1]
+    assert problem.startswith("I didn't hear you speak: the loudest sound was 0.00")
+    assert "turn up its volume in Windows Settings > System > Sound > Input" in problem
+    assert problem.endswith("Neon listened to: fake microphone.")
+    assert assistant.status == "I didn't hear you speak: the loudest sound was 0.0032, and speech needs about 0.0088."
+    assert assistant.status_tone == TONE_ERROR
     assert not lines(assistant, USER)
     assert assistant.machine.history[-2:] == [LISTENING, IDLE]
     assert assistant.mic_mode == MIC_READY
+
+
+def test_a_blocked_microphone_points_to_the_privacy_settings(tmp_path: Path) -> None:
+    microphone = FakeMicrophone([noise(8.0, level=0.0002)], others="2: Headset Microphone (Jabra Evol")
+    assistant = make(tmp_path, voice=VoiceSession(microphone, MockSTT(), MockTTS()))
+    assistant.toggle_listening()
+    settle(assistant)
+    assert lines(assistant, ERROR)[-1] == (
+        "I didn't hear anything. Open Windows Settings > Privacy & security > Microphone, turn on "
+        "'Let desktop apps access your microphone', and check the right mic is your default input. "
+        "Neon listened to: fake microphone. Other microphones: 2: Headset Microphone (Jabra Evol. "
+        "To use one, set NEON_MIC_DEVICE in .env to its number."
+    )
+    assert assistant.status == "I didn't hear anything."
+    assert assistant.status_tone == TONE_ERROR
+
+
+def test_a_quiet_laptop_microphone_is_heard(tmp_path: Path) -> None:
+    """Speech below the 0.01 setting is found, because the threshold follows the room."""
+    quiet = noise(0.5, level=0.0004) + tone(1.0, level=0.004) + noise(2.0, level=0.0004)
+    assistant = make(tmp_path, voice=voice_session([quiet], ["calculate 2+5"]))
+    assert assistant.speech_threshold == 0.01  # before listening: the setting
+    assistant.toggle_listening()
+    settle(assistant)
+    assert lines(assistant, NEON)[-1] == "2+5 = 7"
+    assert assistant.speech_threshold == pytest.approx(0.0015)  # what this room needed
+
+
+def test_stopping_at_once_is_not_an_error(tmp_path: Path) -> None:
+    assistant = make(tmp_path, voice=voice_session([noise(0.3)]))
+    assistant.toggle_listening()
+    settle(assistant)
+    assert lines(assistant, INFO)[-1] == "Stopped listening before you said anything."
+    assert not lines(assistant, ERROR)
 
 
 def test_no_words_recognized(tmp_path: Path) -> None:
@@ -388,6 +426,105 @@ def test_understanding_shows_while_recognizing(tmp_path: Path) -> None:
 
 
 # -- voice input not available ---------------------------------------------------------------
+
+
+def test_pressing_the_mic_while_voice_is_off_says_why_in_red(tmp_path: Path) -> None:
+    problem = wording.voice_missing_message('.venv\\Scripts\\python.exe -m pip install -e ".[voice]"')
+    assistant = make(tmp_path, voice_problem=problem)
+    assert not assistant.toggle_listening()
+    assert assistant.messages[-1] == ChatMessage(ERROR, problem)
+    assert not assistant.toggle_listening()  # pressing again does not repeat it
+    assert lines(assistant, ERROR) == [problem]
+    assistant.send_text("hello")
+    settle(assistant)
+    assistant.toggle_listening()  # but after other messages it is said again
+    assert lines(assistant, ERROR) == [problem, problem]
+
+
+def test_pressing_the_mic_while_neon_answers_says_so(tmp_path: Path) -> None:
+    release = threading.Event()
+
+    class Slow(MockProvider):
+        def chat(self, messages: list[Message], tools: list[ToolSchema] | None = None) -> LLMResponse:
+            release.wait(10)
+            return super().chat(messages, tools)
+
+    assistant = make(tmp_path, provider=Slow(), voice=voice_session([SPEECH], ["hi"]), threads=True)
+    assistant.send_text("hello")
+    assert not assistant.toggle_listening()
+    assert assistant.status == wording.MIC_BUSY  # even while the orb is thinking
+    assert assistant.status_tone == TONE_INFO
+    release.set()
+    settle(assistant)
+    assert assistant.status == wording.READY_WITH_VOICE  # gone once the mic is ready again
+
+
+def test_short_notes_go_away_by_themselves(tmp_path: Path) -> None:
+    now = [100.0]
+    agent = build_agent(Settings(provider="mock", data_dir=tmp_path / "data"), provider=MockProvider(), voice=True)
+    assistant = Assistant(
+        agent, tts=MockTTS(), load_voice=lambda: voice_session(), make_worker=InlineWorker, clock=lambda: now[0]
+    )
+    assert assistant.status == wording.VOICE_LOADING
+    now[0] += 7
+    assert assistant.status == f"{wording.VOICE_LOADING} (7 s)"  # a slow step shows it is still going
+    assert not assistant.toggle_listening()
+    assert assistant.status == wording.MIC_LOADING
+    now[0] += 5
+    assert assistant.status == f"{wording.VOICE_LOADING} (12 s)"
+
+
+def test_the_first_download_shows_its_progress(tmp_path: Path) -> None:
+    release = threading.Event()
+    progress: list = []
+
+    class Downloading(MockSTT):
+        def load(self, notify=None):  # type: ignore[no-untyped-def]
+            notify("Downloading the speech model (first time only, about 145 MB)...")
+            progress.append(self.on_progress)
+            self.on_progress(0, 3.0)
+            release.wait(10)
+            super().load(notify)
+
+    assistant = make(tmp_path, voice=voice_session(stt=Downloading()), threads=True, start=False)
+    assistant.start()
+    wait_for(lambda: assistant.status == "Downloading the speech model (first time only, about 145 MB)… 3 s", assistant)
+    assert lines(assistant, INFO)[-1] == (
+        f"Downloading the speech model (first time only, about 145 MB)… {wording.DOWNLOAD_NOTE}"
+    )
+    progress[0](37_400_000, 9.0)
+    wait_for(lambda: assistant.status.endswith("… 37 MB so far"), assistant)
+    assert assistant.status_tone == TONE_NORMAL
+    release.set()
+    settle(assistant)
+    assert assistant.status == wording.READY_WITH_VOICE
+
+
+def test_voice_ready_names_the_microphone(tmp_path: Path) -> None:
+    assistant = make(tmp_path, voice=voice_session())
+    assert lines(assistant, INFO)[-1] == wording.voice_ready("fake microphone")
+    assert "NEON_MIC_DEVICE" in lines(assistant, INFO)[-1]
+
+
+def test_problems_point_to_the_log_file(tmp_path: Path) -> None:
+    with log_file(tmp_path / "data") as path:
+        assert path is not None
+        assistant = make(tmp_path, voice=voice_session([OSError("device vanished")]))
+        assistant.toggle_listening()
+        settle(assistant)
+        hint = details_hint(path)
+    assert lines(assistant, ERROR)[-1] == f"Sorry, voice input failed: device vanished {hint}"
+    saved = path.read_text(encoding="utf-8")
+    assert "Listening failed" in saved
+    assert "OSError: device vanished" in saved and "Traceback" in saved
+
+
+def test_voice_problems_while_loading_point_to_the_log_file(tmp_path: Path) -> None:
+    with log_file(tmp_path / "data") as path:
+        assistant = make(tmp_path, voice=VoiceError("Could not load the speech model base.en (bad file)."))
+        hint = details_hint(path)
+    assert assistant.voice_problem == f"Voice input is off: Could not load the speech model base.en (bad file). {hint}"
+    assert path is not None and "Could not load the speech model" in path.read_text(encoding="utf-8")
 
 
 def test_voice_extra_missing_disables_the_mic_but_typing_works(tmp_path: Path) -> None:

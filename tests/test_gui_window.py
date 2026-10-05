@@ -150,6 +150,50 @@ def test_ctrl_space_talks(make_window: Callable[..., NeonWindow]) -> None:
     assert window.errors == []
 
 
+def test_f2_talks_too(make_window: Callable[..., NeonWindow]) -> None:
+    """Some Windows keyboards switch the input language with Ctrl+Space, so F2 works as well."""
+    window = make_window(voice=voice_session([SPEECH, SPEECH], ["calculate 4+4", "calculate 5+4"]))
+    pump(window, until=idle(window))
+    window.prompt.entry.focus_force()
+    window.prompt.entry.event_generate("<F2>")
+    pump(window, until=lambda: "4+4 = 8" in window.chat.item_texts())
+    pump(window, until=idle(window))
+    window.chat.canvas.focus_force()
+    window.chat.canvas.event_generate("<F2>")
+    pump(window, until=lambda: "5+4 = 9" in window.chat.item_texts())
+    assert window.prompt.text() == ""
+    assert window.errors == []
+
+
+def test_the_level_meter_shows_while_listening(make_window: Callable[..., NeonWindow]) -> None:
+    window = make_window(voice=voice_session([], []))
+    pump(window, until=idle(window))
+    meter = window.meter
+    canvas = meter.canvas
+    assert not meter.visible
+    assistant = window.assistant
+    assistant.machine.go(LISTENING)  # as if a recording were running
+    assistant._threshold = 0.0015
+    assistant.mic_level = 0.0008  # below the speech threshold
+    pump(window, 0.1)
+    assert meter.visible
+    assert canvas.itemcget(meter.track, "state") == "normal"
+    assert canvas.itemcget(meter.bar, "fill") == theme.METER_QUIET
+    quiet_end = canvas.coords(meter.bar)[2]
+    mark = canvas.coords(meter.mark)[0]
+    assert meter.left < quiet_end < mark  # the bar stops short of the speech mark
+    assistant.mic_level = 0.02  # a voice
+    pump(window, 0.1)
+    assert canvas.itemcget(meter.bar, "fill") == theme.METER_SPEECH
+    assert canvas.coords(meter.bar)[2] > mark
+    assistant.machine.go(IDLE)
+    assistant.mic_level = 0.0
+    pump(window, 0.1)
+    assert not meter.visible
+    assert canvas.itemcget(meter.bar, "state") == "hidden"
+    assert window.errors == []
+
+
 def test_the_mic_button(make_window: Callable[..., NeonWindow]) -> None:
     window = make_window(voice=voice_session([SPEECH], ["calculate 5+5"]))
     pump(window, until=idle(window))
@@ -200,6 +244,7 @@ def test_without_the_voice_extra_the_mic_explains_itself(make_window: Callable[.
     pump(window, 0.05)
     assert window.mic.tooltip.visible
     assert INSTALL in window.mic.tooltip.label.cget("text")  # type: ignore[union-attr]
+    assert INSTALL in window.chat.item_texts()[-1]  # and in a red bubble, with the fix
     window.mic.canvas.event_generate("<Leave>")
     assert not window.mic.tooltip.visible
     window.prompt.entry.event_generate("<Control-space>")
@@ -221,6 +266,28 @@ def test_problems_show_in_the_chat_and_the_status_line(make_window: Callable[...
     pump(window, until=idle(window))
     assert window.status_label.cget("text") == "Can't reach Ollama at http://127.0.0.1:11434."
     assert window.status_label.cget("fg") == theme.ERROR_TEXT
+    assert window.errors == []
+
+
+def test_a_press_while_neon_answers_explains_itself(make_window: Callable[..., NeonWindow]) -> None:
+    release = threading.Event()
+
+    class Slow(MockProvider):
+        def chat(self, messages: list[Message], tools: list[ToolSchema] | None = None) -> LLMResponse:
+            release.wait(20)
+            return super().chat(messages, tools)
+
+    window = make_window(provider=Slow(), voice=voice_session([], []))
+    pump(window, until=idle(window))
+    window.prompt.text_var.set("hello")
+    window._send()
+    window.root.event_generate("<F2>")
+    pump(window, 0.05)
+    assert window.status_label.cget("text") == wording.MIC_BUSY
+    assert window.mic.tooltip.visible
+    release.set()
+    pump(window, until=idle(window))
+    assert window.status_label.cget("text") == wording.READY_WITH_VOICE
     assert window.errors == []
 
 

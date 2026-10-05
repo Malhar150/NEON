@@ -9,28 +9,55 @@ from pathlib import Path
 #: The NEON folder (the one with cli.py and pyproject.toml).
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+#: The keys that start and stop listening. F2 works even where Windows uses
+#: Ctrl+Space to switch the input language.
+TALK_KEYS = "F2 or Ctrl+Space"
+
 WELCOME = "Hi, I'm Neon. Type a message below and press Enter."
-WELCOME_WITH_VOICE = "Hi, I'm Neon. Type a message below, or press Ctrl+Space and talk to me."
+WELCOME_WITH_VOICE = f"Hi, I'm Neon. Type a message below, or press {TALK_KEYS} (or click the mic) and talk to me."
 MOCK_PROVIDER_NOTE = "Using the offline mock provider: replies are simple rule-based answers."
 
 READY = "Ready. Type a message and press Enter."
-READY_WITH_VOICE = "Ready. Type a message, or press Ctrl+Space to talk."
-LISTENING = "Listening… press Ctrl+Space when you're done."
+READY_WITH_VOICE = f"Ready. Type a message, or press {TALK_KEYS} to talk."
+LISTENING = "Listening… press F2 when you're done."
 UNDERSTANDING = "Working out what you said…"
 THINKING = "Thinking…"
 SPEAKING = "Speaking…"
 VOICE_LOADING = "Getting voice input ready…"
 SPEECH_MODEL_LOADING = "Loading the speech model…"
+DOWNLOAD_NOTE = "Voice input is ready when it finishes. You can type in the meantime."
 
-NOTHING_HEARD = "I didn't hear anything. Press Ctrl+Space (or click the mic) and speak, or type a message."
 NO_WORDS = "Sorry, I couldn't make out any words. Try again, or type your message."
 SPEAKING_OFF = "Replies will only be shown from now on."
 CONVERSATION_CLEARED = "Conversation cleared. Your notes are kept."
 
-MIC_READY = "Talk to Neon (Ctrl+Space)"
-MIC_LISTENING = "Stop listening and send (Ctrl+Space)"
+MIC_READY = f"Talk to Neon ({TALK_KEYS})"
+MIC_LISTENING = f"Stop listening and send ({TALK_KEYS})"
 MIC_BUSY = "Neon is answering. The microphone is ready again in a moment."
 MIC_LOADING = "Voice input is getting ready…"
+
+
+def voice_ready(microphone: str) -> str:
+    """Voice input works: which microphone it listens to, and how to pick another."""
+    return (
+        f"Voice input is ready. Microphone: {microphone}. "
+        "To use another one, set NEON_MIC_DEVICE in .env (python cli.py --voice-check lists them)."
+    )
+
+
+def download_status(headline: str, done: int, seconds: float) -> str:
+    """The status line while the speech model downloads: how far it has got."""
+    headline = headline.strip().rstrip(".…") + "…"
+    if done >= 1_000_000:
+        return f"{headline} {done / 1_000_000:.0f} MB so far"
+    if seconds >= 1:
+        return f"{headline} {seconds:.0f} s"
+    return headline
+
+
+def loading_status(text: str, seconds: float) -> str:
+    """A loading step, with the time it has taken once that is more than a few seconds."""
+    return f"{text} ({seconds:.0f} s)" if seconds >= 5 else text
 
 
 def install_command(

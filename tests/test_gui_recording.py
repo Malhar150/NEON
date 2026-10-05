@@ -114,9 +114,10 @@ def test_opening_errors_pass_through() -> None:
 
 
 def test_describe_is_the_real_microphone() -> None:
-    switch = MicrophoneSwitch(FakeMicrophone())
+    switch = MicrophoneSwitch(FakeMicrophone(others="2: Headset Microphone"))
     assert switch.describe() == "fake microphone"
     assert switch.name == "fake microphone"
+    assert switch.others() == "2: Headset Microphone"
 
 
 def test_notifying_stt_reports_and_delegates() -> None:

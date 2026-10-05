@@ -97,6 +97,7 @@ def run_gui(
             voice=tts.available,
         )
     except Exception as exc:  # noqa: BLE001 - show a message, not a traceback
+        log.error("Neon could not start", exc_info=True)
         if debug:
             raise
         print(f"Could not start Neon: {exc}", file=sys.stderr)
@@ -121,6 +122,7 @@ def _run_window(
     try:
         root = tk.Tk(className="neon")
     except tk.TclError as exc:
+        log.error("The window could not open", exc_info=True)
         if debug:
             raise
         print(_no_window_message(exc), file=sys.stderr)
@@ -139,6 +141,7 @@ def _run_window(
     except KeyboardInterrupt:
         pass
     except Exception as exc:  # noqa: BLE001 - one line, not a traceback
+        log.error("The window stopped", exc_info=True)
         if debug:
             raise
         print(f"The window stopped because of an error: {exc}", file=sys.stderr)

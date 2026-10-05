@@ -75,3 +75,26 @@ def test_short_status_shortens_a_long_sentence() -> None:
     assert len(short) <= 40
     assert short.endswith("…")
     assert not short.endswith(" …")
+
+
+def test_download_status() -> None:
+    headline = "Downloading the speech model (first time only, about 145 MB)..."
+    assert wording.download_status(headline, 0, 0.2) == "Downloading the speech model (first time only, about 145 MB)…"
+    assert wording.download_status(headline, 0, 12.4) == "Downloading the speech model (first time only, about 145 MB)… 12 s"
+    assert wording.download_status(headline, 37_400_000, 12.4).endswith("… 37 MB so far")
+
+
+def test_loading_status_counts_slow_steps() -> None:
+    assert wording.loading_status("Loading the speech model…", 2.0) == "Loading the speech model…"
+    assert wording.loading_status("Loading the speech model…", 9.6) == "Loading the speech model… (10 s)"
+
+
+def test_voice_ready_names_the_microphone() -> None:
+    text = wording.voice_ready("Microphone Array (Realtek(R) Au (system default)")
+    assert text.startswith("Voice input is ready. Microphone: Microphone Array (Realtek(R) Au (system default).")
+    assert "NEON_MIC_DEVICE" in text
+
+
+def test_both_talk_keys_are_named() -> None:
+    assert "F2" in wording.WELCOME_WITH_VOICE and "Ctrl+Space" in wording.WELCOME_WITH_VOICE
+    assert "F2" in wording.MIC_READY and "F2" in wording.LISTENING

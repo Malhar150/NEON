@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -25,9 +26,11 @@ from neon.gui import wording
 from neon.gui.recording import MicrophoneSwitch, NotifyingSTT
 from neon.gui.states import IDLE, LISTENING, SPEAKING, THINKING, StateMachine
 from neon.gui.worker import BackgroundWorker, Worker
+from neon.logs import current_log_file, details_hint
 from neon.voice import VoiceDependencyError, VoiceSession
 from neon.voice.errors import MISSING_EXTRA_MESSAGE
-from neon.voice.session import HEARD_PREFIX, LISTENING as LISTENING_LINE, NO_WORDS, NOTHING_HEARD
+from neon.voice.session import HEARD_PREFIX, LISTENING as LISTENING_LINE, NO_WORDS
+from neon.voice.stt import DOWNLOADING_AGAIN
 from neon.voice.tts import SilentSpeech, TextToSpeech, speakable_text
 
 log = logging.getLogger(__name__)
@@ -56,6 +59,9 @@ COMMANDS = (
     ("/reset", "Forget the conversation so far (your notes are kept)"),
     ("/exit", "Close the window (also /quit)"),
 )
+
+#: How long a short note (such as "Neon is answering") stays in the status line.
+FLASH_SECONDS = 4.0
 
 Event = Callable[[], None]
 VoiceLoader = Callable[[], VoiceSession]
@@ -88,6 +94,7 @@ class Assistant:
         load_voice: VoiceLoader | None = None,
         voice_problem: str = "",
         make_worker: WorkerFactory = BackgroundWorker,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.agent = agent
         self.tts = tts if tts is not None else SilentSpeech()
@@ -107,6 +114,7 @@ class Assistant:
         #: True after /exit: the window closes itself.
         self.close_requested = False
 
+        self._clock = clock
         self._load_voice = load_voice
         self._switch: MicrophoneSwitch | None = None
         self._events: queue.SimpleQueue[Event] = queue.SimpleQueue()
@@ -115,6 +123,12 @@ class Assistant:
         self._pending = 0  # turns submitted and not yet finished
         self._detail = ""  # replaces the state's usual status text
         self._notice: tuple[str, str] | None = None  # (text, tone) for the idle status line
+        self._flash: tuple[str, str, float] | None = None  # (text, tone, until): shown in any state
+        self._threshold: float | None = None  # the speech threshold measured while listening
+        self._loading_text = wording.VOICE_LOADING  # what voice input is doing while it gets ready
+        self._loading_since = clock()
+        self._download_headline: str | None = None  # set while the speech model downloads
+        self._download_progress: tuple[int, float] = (0, 0.0)  # (bytes so far, seconds)
         self._started = False
         self._closed = False
 
@@ -131,6 +145,9 @@ class Assistant:
 
     @property
     def status(self) -> str:
+        flash = self._current_flash()
+        if flash is not None:
+            return flash[0]
         if self.state == LISTENING:
             return self._detail or wording.LISTENING
         if self.state == THINKING:
@@ -142,14 +159,25 @@ class Assistant:
         if self.voice is not None:
             return wording.READY_WITH_VOICE
         if self.voice_loading:
-            return wording.VOICE_LOADING
+            return self.loading_status
         return wording.READY
 
     @property
     def status_tone(self) -> str:
+        flash = self._current_flash()
+        if flash is not None:
+            return flash[1]
         if self.state == IDLE and self._notice is not None:
             return self._notice[1]
         return TONE_NORMAL
+
+    @property
+    def loading_status(self) -> str:
+        """What voice input is doing while it gets ready (downloading, loading, ...)."""
+        if self._download_headline is not None:
+            done, seconds = self._download_progress
+            return wording.download_status(self._download_headline, done, seconds)
+        return wording.loading_status(self._loading_text, self._clock() - self._loading_since)
 
     @property
     def mic_mode(self) -> str:
@@ -177,7 +205,13 @@ class Assistant:
 
     @property
     def speech_threshold(self) -> float:
-        """The microphone level that counts as speech (for the orb's level meter)."""
+        """The microphone level that counts as speech (for the orb and the level meter).
+
+        While listening it is the threshold measured for this recording, which
+        adapts to the background noise.
+        """
+        if self._threshold is not None:
+            return self._threshold
         if self.voice is not None:
             return self.voice.settings.threshold
         return 0.01
@@ -225,15 +259,22 @@ class Assistant:
             return True
         mode = self.mic_mode
         if mode == MIC_OFF:
-            self._notice = (wording.short_status(self.voice_problem or "Voice input is off."), TONE_ERROR)
+            # Say why in the chat, with the fix, every time the mic is pressed (but only once in a row).
+            problem = self.voice_problem or "Voice input is off."
+            if not self.messages or self.messages[-1] != ChatMessage(ERROR, problem):
+                self._add(ERROR, problem)
+            self._notice = (wording.short_status(problem), TONE_ERROR)
             return False
         if mode == MIC_LOADING:
-            self._notice = (wording.MIC_LOADING, TONE_INFO)
+            self._show_flash(wording.MIC_LOADING, TONE_INFO)
             return False
         if mode != MIC_READY or self._switch is None:
+            self._show_flash(wording.MIC_BUSY, TONE_INFO)
             return False
         self._notice = None
+        self._flash = None
         self._detail = ""
+        self._threshold = None
         self._switch.arm()
         self.machine.go(LISTENING)  # right away, so the orb reacts to the key press
         self._submit(self._voice_turn)
@@ -255,9 +296,9 @@ class Assistant:
             try:
                 event()
             except Exception as exc:  # noqa: BLE001 - a bug here must not break the window
-                log.debug("A window event failed", exc_info=True)
+                log.error("A window event failed", exc_info=True)
                 self.machine.go(IDLE)
-                self._error(f"Sorry, something went wrong: {exc}")
+                self._error(with_details(f"Sorry, something went wrong: {exc}"))
 
     def shutdown(self) -> None:
         """Stop listening and stop the workers (they are daemon threads, so nothing waits)."""
@@ -286,7 +327,10 @@ class Assistant:
         lines = ["Commands:"]
         lines += [f"{name}  {description}" for name, description in COMMANDS]
         lines.append("")
-        lines.append("Keys: Enter sends your message. Ctrl+Space starts listening, and again sends what you said.")
+        lines.append(
+            f"Keys: Enter sends your message. {wording.TALK_KEYS} (or the mic button) starts listening, "
+            "and again sends what you said."
+        )
         lines.append("")
         lines.append("Skills Neon can use:")
         skills = list(self.agent.skills)
@@ -306,8 +350,8 @@ class Assistant:
             try:
                 job()
             except Exception as exc:  # noqa: BLE001 - report it, keep the window alive
-                log.debug("A request failed", exc_info=True)
-                message = f"Sorry, something went wrong: {exc}"
+                log.error("A request failed", exc_info=True)
+                message = with_details(f"Sorry, something went wrong: {exc}")
                 self._post(lambda: self._error(message))
                 self._post(lambda: self._go(IDLE))
             finally:
@@ -334,7 +378,7 @@ class Assistant:
         try:
             self.tts.speak(text)
         except Exception as exc:  # noqa: BLE001 - VoiceError, or a broken voice
-            log.debug("Speaking failed", exc_info=True)
+            log.warning("Speaking failed", exc_info=True)
             self.speaking = False
             message = f"{str(exc).strip() or type(exc).__name__} {wording.SPEAKING_OFF}"
             self._post(lambda: self._error(message))
@@ -346,8 +390,8 @@ class Assistant:
             if voice is not None:
                 heard = voice.listen(self._voice_line)
         except Exception as exc:  # noqa: BLE001 - keep the window alive
-            log.debug("Listening failed", exc_info=True)
-            message = f"Sorry, voice input failed: {exc}"
+            log.error("Listening failed", exc_info=True)
+            message = with_details(f"Sorry, voice input failed: {exc}")
             self._post(lambda: self._error(message))
         finally:
             self.mic_level = 0.0
@@ -362,13 +406,11 @@ class Assistant:
         text = line.strip()
         if not text or line == LISTENING_LINE or line.startswith(HEARD_PREFIX):
             return  # the orb shows that Neon is listening; what was heard becomes your message
-        if line == NOTHING_HEARD:
-            self._post(lambda: self._info(wording.NOTHING_HEARD))
-        elif line == NO_WORDS:
+        if line == NO_WORDS:
             self._post(lambda: self._info(wording.NO_WORDS))
         elif text.startswith("(") and text.endswith(")"):
             self._post(lambda: self._info(text[1:-1]))
-        else:
+        else:  # a problem, with its fix (nothing heard, no microphone, ...)
             self._post(lambda: self._error(text))
 
     def _prepare_voice(self) -> None:
@@ -376,10 +418,13 @@ class Assistant:
             voice = self._load_voice() if self._load_voice is not None else None
             if voice is None:
                 raise RuntimeError("no voice input")
+            voice.stt.on_progress = self._downloaded
             voice.start(self._loading_line)
         except Exception as exc:  # noqa: BLE001 - a missing extra, no model, a bad device, ...
-            log.debug("Voice input is not available", exc_info=True)
+            log.warning("Voice input is not available", exc_info=True)
             problem, missing = describe_voice_problem(exc)
+            if not missing:
+                problem = with_details(problem)
             self._post(lambda: self._voice_failed(problem, TONE_INFO if missing else TONE_ERROR))
             return
         self._post(lambda: self._voice_ready(voice))
@@ -388,10 +433,14 @@ class Assistant:
         text = line.strip()
         if not text:
             return
-        if text.startswith("Downloading"):
-            self._post(lambda: self._info(text))
+        if text.startswith("Downloading") or text == DOWNLOADING_AGAIN:
+            self._post(lambda: self._downloading(text))
         else:
-            self._post(lambda: self._set_notice(wording.SPEECH_MODEL_LOADING, TONE_INFO))
+            self._post(lambda: self._loading_step(wording.SPEECH_MODEL_LOADING))
+
+    def _downloaded(self, done: int, seconds: float) -> None:
+        """Download progress, from the thread that watches the download."""
+        self._post(lambda: self._set_download_progress(done, seconds))
 
     def _reset(self) -> None:
         self.agent.reset()
@@ -405,8 +454,10 @@ class Assistant:
 
     def _job_done(self) -> None:
         self._pending = max(0, self._pending - 1)
-        if not self._pending and self.state != IDLE:
-            self.machine.go(IDLE)
+        if not self._pending:
+            self._end_flash(wording.MIC_BUSY)  # the microphone is ready again
+            if self.state != IDLE:
+                self.machine.go(IDLE)
 
     def _go(self, state: str, detail: str | None = None) -> None:
         if detail is not None:
@@ -433,19 +484,46 @@ class Assistant:
         self._add(ERROR, text)
         self._notice = (wording.short_status(text), TONE_ERROR)
 
-    def _set_notice(self, text: str, tone: str) -> None:
-        self._notice = (text, tone)
+    def _show_flash(self, text: str, tone: str) -> None:
+        self._flash = (text, tone, self._clock() + FLASH_SECONDS)
+
+    def _end_flash(self, text: str) -> None:
+        if self._flash is not None and self._flash[0] == text:
+            self._flash = None
+
+    def _current_flash(self) -> tuple[str, str, float] | None:
+        if self._flash is not None and self._clock() >= self._flash[2]:
+            self._flash = None
+        return self._flash
+
+    def _loading_step(self, text: str) -> None:
+        self._loading_text = text
+        self._loading_since = self._clock()
+        self._download_headline = None
+
+    def _downloading(self, headline: str) -> None:
+        self._download_headline = headline
+        self._download_progress = (0, 0.0)
+        self._notice = None  # the status line shows how the download is going
+        shown = headline[:-3] + "…" if headline.endswith("...") else headline
+        self._add(INFO, f"{shown} {wording.DOWNLOAD_NOTE}")
+
+    def _set_download_progress(self, done: int, seconds: float) -> None:
+        self._download_progress = (done, seconds)
 
     def _voice_ready(self, voice: VoiceSession) -> None:
         self._switch = MicrophoneSwitch(voice.microphone, on_level=self._set_mic_level)
         stt = NotifyingSTT(voice.stt, self._understanding)
-        self.voice = VoiceSession(self._switch, stt, voice.tts, voice.settings)
+        self.voice = VoiceSession(self._switch, stt, voice.tts, voice.settings, on_threshold=self._set_threshold)
         self.voice_loading = False
-        if self._notice is not None and self._notice[0] == wording.SPEECH_MODEL_LOADING:
-            self._notice = None
+        self._download_headline = None
+        self._end_flash(wording.MIC_LOADING)
+        self._add(INFO, wording.voice_ready(voice.microphone.describe()))
 
     def _voice_failed(self, problem: str, tone: str) -> None:
         self.voice_loading = False
+        self._download_headline = None
+        self._end_flash(wording.MIC_LOADING)
         self.voice_problem = problem
         self._add(INFO if tone == TONE_INFO else ERROR, problem)
         self._notice = (wording.short_status(problem), tone)
@@ -462,6 +540,15 @@ class Assistant:
 
     def _set_mic_level(self, value: float) -> None:
         self.mic_level = value
+
+    def _set_threshold(self, value: float) -> None:
+        self._threshold = value
+
+
+def with_details(message: str) -> str:
+    """Add where the full details of a problem are saved (data\\neon.log)."""
+    hint = details_hint(current_log_file())
+    return f"{message} {hint}" if hint else message
 
 
 def describe_voice_problem(exc: BaseException) -> tuple[str, bool]:

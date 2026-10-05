@@ -2,7 +2,7 @@
 
 The window reuses :class:`neon.voice.VoiceSession` for listening. It wraps the
 session's microphone in a :class:`MicrophoneSwitch`, so that pressing the mic
-button (or Ctrl+Space) a second time ends the recording at once, and so that
+button (or F2, or Ctrl+Space) a second time ends the recording at once, and so that
 the orb can follow the loudness of your voice. :class:`NotifyingSTT` reports
 when the recording has ended and speech recognition starts.
 """
@@ -83,6 +83,9 @@ class MicrophoneSwitch(Microphone):
 
     def describe(self) -> str:
         return self.microphone.describe()
+
+    def others(self) -> str:
+        return self.microphone.others()
 
 
 class NotifyingSTT(SpeechToText):

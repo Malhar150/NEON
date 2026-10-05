@@ -10,6 +10,8 @@ import pytest
 from neon.gui import theme
 from neon.gui.orb import (
     IDLE_PERIOD,
+    METER_FLOOR,
+    METER_TOP,
     STATE_COLORS,
     TRANSITION_SECONDS,
     Orb,
@@ -21,6 +23,7 @@ from neon.gui.orb import (
     glow_color,
     look,
     loudness,
+    meter_position,
     mix,
     render,
     ripple,
@@ -235,3 +238,12 @@ def test_colour_helpers() -> None:
     assert mix((0, 0, 0), (100, 200, 50), 3) == (100, 200, 50)
     assert ease(0) == 0 and ease(1) == 1 and ease(0.5) == 0.5
     assert ease(-1) == 0 and ease(2) == 1
+
+
+def test_meter_position() -> None:
+    assert meter_position(0.0) == 0.0
+    assert meter_position(METER_FLOOR) == 0.0
+    assert meter_position(METER_TOP) == 1.0
+    assert meter_position(1.0) == 1.0
+    quiet, normal = meter_position(0.002), meter_position(0.03)
+    assert 0.2 < quiet < normal < 0.8  # a quiet laptop microphone still moves the bar

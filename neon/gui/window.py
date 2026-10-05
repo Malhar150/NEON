@@ -32,8 +32,21 @@ from neon.gui.assistant import (
     USER,
     Assistant,
     ChatMessage,
+    with_details,
 )
-from neon.gui.orb import IDLE_PERIOD, STATE_COLORS, Orb, OrbFrame, from_hex, look, loudness, mix, render, to_hex
+from neon.gui.orb import (
+    IDLE_PERIOD,
+    STATE_COLORS,
+    Orb,
+    OrbFrame,
+    from_hex,
+    look,
+    loudness,
+    meter_position,
+    mix,
+    render,
+    to_hex,
+)
 from neon.gui.states import IDLE, LISTENING
 
 log = logging.getLogger(__name__)
@@ -41,6 +54,7 @@ log = logging.getLogger(__name__)
 FRAME_MS = 33  # about 30 frames a second while the orb is busy
 IDLE_FRAME_MS = 50  # 20 frames a second are plenty for the slow idle breathing
 TOOLTIP_DELAY_MS = 450
+TOOLTIP_SHOW_MS = 5000  # how long the mic button explains itself after a press that did nothing
 PLACEHOLDER = "Type a message and press Enter"
 
 
@@ -115,12 +129,16 @@ class NeonWindow:
         self.orb_view = OrbView(root, self.dp(theme.ORB_HEIGHT))
         self.orb_view.canvas.pack(side="top", fill="x")
 
-        # Room for two lines, so a longer message never makes the layout jump.
+        # Room for two lines and the level meter, so a longer message never makes the layout jump.
         status_box = tk.Frame(
-            root, bg=theme.BACKGROUND, height=2 * self.fonts.status.metrics("linespace") + self.dp(4)
+            root,
+            bg=theme.BACKGROUND,
+            height=2 * self.fonts.status.metrics("linespace") + self.dp(4) + self.dp(LevelMeter.HEIGHT),
         )
         status_box.pack(side="top", fill="x", padx=margin, pady=(0, self.dp(10)))
         status_box.pack_propagate(False)
+        self.meter = LevelMeter(status_box, self)
+        self.meter.canvas.pack(side="bottom")
         self.status_label = tk.Label(
             status_box,
             font=self.fonts.status,
@@ -153,6 +171,8 @@ class NeonWindow:
         # On the message box itself, stop Tk's own Ctrl+Space binding (start a selection).
         entry.bind("<Control-space>", lambda event: (self._toggle_mic(), "break")[1])
         self.root.bind("<Control-space>", lambda event: self._toggle_mic())
+        # F2 as well: some Windows keyboards use Ctrl+Space to switch the input language.
+        self.root.bind("<F2>", lambda event: self._toggle_mic())
         self.root.bind_all("<MouseWheel>", self.chat.on_mouse_wheel, add="+")
         self.root.bind_all("<Button-4>", self.chat.on_mouse_wheel, add="+")
         self.root.bind_all("<Button-5>", self.chat.on_mouse_wheel, add="+")
@@ -171,7 +191,11 @@ class NeonWindow:
         return "break"
 
     def _toggle_mic(self) -> None:
-        self.assistant.toggle_listening()
+        """The mic button, F2 or Ctrl+Space: start or stop listening, or say why not."""
+        if self.closed:
+            return
+        if not self.assistant.toggle_listening():
+            self.mic.tooltip.show_for(TOOLTIP_SHOW_MS)  # why not, right next to the button
         self.refresh()
 
     def close(self) -> None:
@@ -196,12 +220,7 @@ class NeonWindow:
     def refresh(self) -> None:
         """Bring the status line, the chat and the mic button up to date."""
         assistant = self.assistant
-        status = (assistant.status, assistant.status_tone, assistant.state)
-        if status != self._last_status:
-            self._last_status = status
-            self.status_label.configure(
-                text=assistant.status, fg=theme.status_color(assistant.state, assistant.status_tone)
-            )
+        self.refresh_status()
         if assistant.epoch != self._shown_epoch:
             self._shown_epoch = assistant.epoch
             self._shown_count = 0
@@ -212,6 +231,13 @@ class NeonWindow:
         self.mic.show(assistant.mic_mode)
         self.mic.tooltip.update_text()
 
+    def refresh_status(self) -> None:
+        assistant = self.assistant
+        status = (assistant.status, assistant.status_tone, assistant.state)
+        if status != self._last_status:
+            self._last_status = status
+            self.status_label.configure(text=status[0], fg=theme.status_color(status[2], status[1]))
+
     def _tick(self) -> None:
         if self.closed:
             return
@@ -219,6 +245,8 @@ class NeonWindow:
         try:
             if assistant.process_events():
                 self.refresh()
+            else:
+                self.refresh_status()  # it can change by itself (download progress, short notes)
             if assistant.close_requested:
                 self.close()
                 return
@@ -229,6 +257,7 @@ class NeonWindow:
             if self.root.winfo_viewable():
                 self.orb_view.draw(self.orb.frame(now))
                 self.mic.animate(now, self.orb.level)
+                self.meter.show(listening, assistant.mic_level, assistant.speech_threshold)
             self.frames += 1
         except Exception as exc:  # noqa: BLE001 - one bad frame must not stop the window
             self._window_error(exc)
@@ -242,16 +271,15 @@ class NeonWindow:
         if issubclass(kind, KeyboardInterrupt):  # Ctrl+C in the terminal that started Neon
             self.close()
             return
-        log.debug("Window error", exc_info=(kind, exc, traceback))
         self._window_error(exc)
 
     def _window_error(self, exc: BaseException) -> None:
         self.errors.append(f"{type(exc).__name__}: {exc}")
         if len(self.errors) > 20:  # something keeps failing: do not flood the chat
             return
-        log.debug("Window error", exc_info=exc)
+        log.error("Window error", exc_info=exc)
         try:
-            self.assistant.report_error(f"Sorry, something went wrong in the window: {exc}")
+            self.assistant.report_error(with_details(f"Sorry, something went wrong in the window: {exc}"))
             self.refresh()
         except Exception:  # noqa: BLE001
             log.debug("Could not show a window error", exc_info=True)
@@ -678,11 +706,10 @@ class MicButton:
         self._paint()
 
     def _clicked(self, event: tk.Event) -> None:
-        if self.mode in (MIC_READY, MIC_LISTENING):
-            self.tooltip.hide()
-            self.on_click()
-        else:  # not available right now: say why at once
-            self.tooltip.show()
+        # Always pass the click on, whatever the button looks like: the window then
+        # starts or stops listening, or says why it cannot.
+        self.tooltip.hide()
+        self.on_click()
 
     def show(self, mode: str) -> None:
         if mode != self.mode:
@@ -723,6 +750,66 @@ class MicButton:
         canvas.configure(cursor="hand2" if mode in (MIC_READY, MIC_LISTENING) else "")
 
 
+class LevelMeter:
+    """A thin bar under the status line that shows the microphone level while listening.
+
+    The small mark is the level that counts as speech: when the bar passes it
+    (and turns green), Neon can hear you. It is empty the rest of the time.
+    """
+
+    WIDTH = 170  # at 100% display scaling
+    HEIGHT = 12
+
+    def __init__(self, parent: tk.Misc, window: NeonWindow) -> None:
+        dp = window.dp
+        self.width = dp(self.WIDTH)
+        self.height = dp(self.HEIGHT)
+        self.thickness = dp(4)
+        self.visible = False
+        self._last: tuple[object, ...] | None = None
+        canvas = self.canvas = tk.Canvas(
+            parent, width=self.width, height=self.height, bg=theme.BACKGROUND, highlightthickness=0, bd=0
+        )
+        middle = self.height / 2
+        left, right = self.thickness, self.width - self.thickness
+        self.left, self.right = left, right
+        self.track = canvas.create_line(
+            left, middle, right, middle, width=self.thickness, capstyle="round", fill=theme.METER_TRACK, state="hidden"
+        )
+        self.bar = canvas.create_line(
+            left, middle, left, middle, width=self.thickness, capstyle="round", fill=theme.METER_QUIET, state="hidden"
+        )
+        self.mark = canvas.create_line(
+            left, 1, left, self.height - 1, width=dp(2), fill=theme.METER_MARK, state="hidden"
+        )
+
+    def show(self, listening: bool, level: float, threshold: float) -> None:
+        """Draw the current level (skipped when nothing changed, so it costs nothing at rest)."""
+        canvas = self.canvas
+        if not listening:
+            if self.visible:
+                self.visible = False
+                self._last = None
+                for item in (self.track, self.bar, self.mark):
+                    canvas.itemconfigure(item, state="hidden")
+            return
+        span = self.right - self.left
+        end = self.left + span * meter_position(level)
+        mark = self.left + span * meter_position(threshold)
+        color = theme.METER_SPEECH if level >= threshold else theme.METER_QUIET
+        key = (round(end), round(mark), color)
+        if key == self._last and self.visible:
+            return
+        self._last = key
+        self.visible = True
+        middle = self.height / 2
+        canvas.coords(self.bar, self.left, middle, end, middle)
+        canvas.coords(self.mark, mark, 1, mark, self.height - 1)
+        canvas.itemconfigure(self.track, state="normal")
+        canvas.itemconfigure(self.bar, fill=color, state="normal" if end > self.left + 0.5 else "hidden")
+        canvas.itemconfigure(self.mark, state="normal")
+
+
 class Tooltip:
     """A small dark label that appears when the pointer rests on a widget."""
 
@@ -740,6 +827,12 @@ class Tooltip:
     @property
     def visible(self) -> bool:
         return self.popup is not None
+
+    def show_for(self, milliseconds: int) -> None:
+        """Show the tooltip now, and hide it again after a while."""
+        self.show()
+        if self.popup is not None:
+            self._pending = self.widget.after(milliseconds, self.hide)
 
     def show(self) -> None:
         self._pending = None

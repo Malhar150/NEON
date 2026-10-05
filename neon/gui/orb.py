@@ -218,6 +218,22 @@ def loudness(level: float, threshold: float = 0.01) -> float:
     return min(1.0, math.log10(level / floor) / math.log10(top / floor))
 
 
+#: The level meter's range: about -66 dB (a whisper of noise) to -10 dB (a loud voice).
+METER_FLOOR = 0.0005
+METER_TOP = 0.3
+
+
+def meter_position(level: float) -> float:
+    """Where a microphone level (RMS, 0 to 1) sits on the level meter, from 0 to 1.
+
+    The scale is logarithmic, like hearing, so a quiet laptop microphone still
+    moves the bar visibly.
+    """
+    if level <= METER_FLOOR:
+        return 0.0
+    return min(1.0, math.log10(level / METER_FLOOR) / math.log10(METER_TOP / METER_FLOOR))
+
+
 def blend(a: OrbFrame, b: OrbFrame, t: float) -> OrbFrame:
     """``a`` turning into ``b``: ``t`` = 0 is ``a``, 1 is ``b``. Ripples and arcs cross-fade."""
     t = min(1.0, max(0.0, t))
