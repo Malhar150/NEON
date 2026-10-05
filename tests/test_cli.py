@@ -233,3 +233,6 @@ def test_cli_as_a_subprocess(tmp_path: Path) -> None:
     assert "Conversation history cleared." in completed.stdout
     assert "Goodbye." in completed.stdout
     assert "Traceback" not in completed.stdout + completed.stderr
+    assert completed.stderr == ""  # the log goes to the file, not the terminal
+    saved = (tmp_path / "data" / "neon.log").read_text(encoding="utf-8")
+    assert "NEON 0.3.0 started" in saved and "Mode: text | provider mock" in saved
