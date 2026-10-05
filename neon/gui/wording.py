@@ -31,6 +31,13 @@ NO_WORDS = "Sorry, I couldn't make out any words. Try again, or type your messag
 SPEAKING_OFF = "Replies will only be shown from now on."
 CONVERSATION_CLEARED = "Conversation cleared. Your notes are kept."
 
+YES = "Yes"
+NO = "No"
+ANSWER_PLEASE = "Waiting for your answer: Yes or No."
+SAY_YES_OR_NO = "Listening… say yes or no."
+ANSWER_YES_OR_NO = "Please answer yes or no (or click Yes or No)."
+NO_ANSWER = "No answer, so I took that as a no."
+
 MIC_READY = f"Talk to Neon ({TALK_KEYS})"
 MIC_LISTENING = f"Stop listening and send ({TALK_KEYS})"
 MIC_BUSY = "Neon is answering. The microphone is ready again in a moment."

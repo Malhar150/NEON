@@ -26,6 +26,7 @@ from neon.gui.states import IDLE, LISTENING, SPEAKING, THINKING  # noqa: E402
 from neon.gui.window import NeonWindow, orb_icon, pick_font_family  # noqa: E402
 from neon.llm import LLMConnectionError, LLMProvider, MockProvider  # noqa: E402
 from neon.llm.base import LLMResponse, Message, ToolSchema  # noqa: E402
+from neon.pc.mock import FakeWindows  # noqa: E402
 from neon.voice import VoiceSession  # noqa: E402
 from neon.voice.mock import FakeMicrophone, MockSTT, MockTTS, noise, tone  # noqa: E402
 
@@ -373,6 +374,63 @@ def test_a_long_chat_scrolls_and_survives_resizing(make_window: Callable[..., Ne
     for item in chat.canvas.find_withtag("body"):
         x1, _, x2, _ = chat.canvas.bbox(item)
         assert 0 <= x1 and x2 <= chat.canvas.winfo_width()  # nothing cut off at the sides
+    assert window.errors == []
+
+
+def test_a_question_shows_yes_and_no_buttons(make_window: Callable[..., NeonWindow], fake_pc: FakeWindows) -> None:
+    tts = MockTTS()
+    window = make_window(tts=tts)
+    bar = window.question_bar
+    assert not bar.visible and not bar.frame.winfo_ismapped()
+    window.prompt.text_var.set("lock my laptop")
+    window._send()
+    pump(window, until=lambda: bar.frame.winfo_ismapped())
+    assert bar.label.cget("text") == "Lock the computer now?"
+    assert window.chat.item_texts()[-1] == "Lock the computer now?"
+    pump(window, until=lambda: window.status_label.cget("text") == wording.ANSWER_PLEASE)
+    assert fake_pc.calls == []  # nothing until the answer
+    bar.yes.canvas.event_generate("<Button-1>", x=4, y=4)  # a click on Yes
+    pump(window, until=idle(window))
+    assert not bar.visible and not bar.frame.winfo_ismapped()
+    assert fake_pc.calls == [("lock",)]
+    assert window.chat.item_texts()[-3:] == [wording.YES, "power · lock", "Locked the computer."]
+    assert tts.spoken == ["Lock the computer now?", "Locked the computer."]
+    assert window.errors == []
+
+
+def test_no_and_escape_answer_no(make_window: Callable[..., NeonWindow], fake_pc: FakeWindows) -> None:
+    window = make_window()
+    bar = window.question_bar
+    window.prompt.text_var.set("shut down my laptop")
+    window._send()
+    pump(window, until=lambda: bar.frame.winfo_ismapped())
+    bar.no.canvas.event_generate("<Button-1>", x=4, y=4)  # a click on No
+    pump(window, until=idle(window))
+    assert window.chat.item_texts()[-1] == "OK, I didn't shut down the computer."
+    window.prompt.text_var.set("restart")
+    window._send()
+    pump(window, until=lambda: bar.frame.winfo_ismapped())
+    window.root.focus_force()
+    window.root.event_generate("<Escape>")
+    pump(window, until=idle(window))
+    assert window.chat.item_texts()[-1] == "OK, I didn't restart the computer."
+    assert not bar.frame.winfo_ismapped()
+    assert fake_pc.commands == []
+    window.root.event_generate("<Escape>")  # with no question, Escape does nothing
+    pump(window, 0.05)
+    assert window.errors == []
+
+
+def test_a_typed_yes_answers_the_question(make_window: Callable[..., NeonWindow], fake_pc: FakeWindows) -> None:
+    window = make_window()
+    window.prompt.text_var.set("sign out")
+    window._send()
+    pump(window, until=lambda: window.question_bar.frame.winfo_ismapped())
+    window.prompt.text_var.set("yes")
+    window._send()
+    pump(window, until=idle(window))
+    assert fake_pc.commands == [[r"C:\Windows\System32\shutdown.exe", "/l"]]
+    assert window.chat.item_texts()[-1] == "Signing you out of Windows now."
     assert window.errors == []
 
 

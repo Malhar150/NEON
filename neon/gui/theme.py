@@ -25,6 +25,11 @@ ERROR_BORDER = "#5b2530"
 ERROR_TEXT = "#fda4af"
 LISTENING_FILL = to_hex(mix(from_hex(BACKGROUND), STATE_COLORS[LISTENING], 0.85))
 # The level meter under the status line while listening.
+YES_FILL = ACCENT  # the Yes button of a question
+YES_TEXT = BACKGROUND
+YES_HOVER = to_hex(mix(from_hex(ACCENT), (255, 255, 255), 0.25))
+NO_FILL = SURFACE_RAISED
+NO_HOVER = BORDER
 METER_TRACK = BORDER
 METER_QUIET = TEXT_FAINT  # below the speech threshold
 METER_SPEECH = to_hex(STATE_COLORS[LISTENING])  # loud enough to count as speech

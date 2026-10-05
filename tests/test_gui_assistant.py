@@ -37,6 +37,7 @@ from neon.gui.worker import BackgroundWorker, InlineWorker
 from neon.llm import LLMConnectionError, LLMProvider, MockProvider
 from neon.llm.base import LLMResponse, Message, ToolSchema
 from neon.logs import details_hint, log_file
+from neon.pc.mock import FakeWindows
 from neon.skills.registry import SkillResult
 from neon.voice import VoiceSession
 from neon.voice.audio import AudioStream, ListenSettings, Microphone
@@ -45,6 +46,7 @@ from neon.voice.mock import FakeMicrophone, MockSTT, MockTTS, Take, Transcript, 
 from neon.voice.tts import SilentSpeech
 
 SPEECH = noise(0.4) + tone(1.2, level=0.1) + noise(2.0)
+SHUTDOWN = r"C:\Windows\System32\shutdown.exe"
 UNREACHABLE = (
     "Can't reach Ollama at http://127.0.0.1:11434. Make sure Ollama is installed and running "
     "(open the Ollama app or run 'ollama serve'), or set NEON_PROVIDER=mock in .env to try Neon "
@@ -67,6 +69,7 @@ def make(
     voice_problem: str = "",
     threads: bool = False,
     start: bool = True,
+    question_seconds: float = 120.0,
 ) -> Assistant:
     """An assistant on the mock provider. Without ``threads``, jobs run inline (deterministic)."""
     agent = build_agent(
@@ -86,6 +89,7 @@ def make(
         load_voice=load_voice,
         voice_problem=voice_problem,
         make_worker=BackgroundWorker if threads else InlineWorker,
+        question_seconds=question_seconds,
     )
     if start:
         assistant.start()
@@ -763,6 +767,195 @@ def test_shutdown_stops_listening_and_ignores_late_results(tmp_path: Path) -> No
     assert len(assistant.messages) == count
     assert not assistant.send_text("hello")
     assert not assistant.toggle_listening()
+
+
+# -- yes/no questions (closing an app, locking, shutting down) -----------------------------------
+# A question waits on the worker thread for the answer, so these tests use real threads.
+
+
+def asking(assistant: Assistant) -> None:
+    """Wait until a question is on screen and Neon waits for the answer."""
+    wait_for(lambda: assistant.question is not None and assistant.state == IDLE, assistant)
+
+
+def test_a_question_waits_for_the_yes_button(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    tts = MockTTS()
+    assistant = make(tmp_path, tts=tts, threads=True)
+    assistant.send_text("lock my laptop")
+    asking(assistant)
+    assert assistant.question is not None and assistant.question.text == "Lock the computer now?"
+    assert lines(assistant, NEON)[-1] == "Lock the computer now?"
+    assert assistant.status == wording.ANSWER_PLEASE
+    assert tts.spoken == ["Lock the computer now?"]  # read aloud too
+    assert fake_pc.calls == []  # nothing is done before the answer
+
+    assert assistant.answer(True)
+    settle(assistant)
+    assert assistant.question is None
+    assert fake_pc.calls == [("lock",)]
+    assert lines(assistant, USER)[-1] == wording.YES
+    assert lines(assistant, SKILL)[-1] == "power · lock"
+    assert lines(assistant, NEON)[-1] == "Locked the computer."
+    assert tts.spoken == ["Lock the computer now?", "Locked the computer."]
+    assert not assistant.answer(True)  # there is no question any more
+
+
+def test_the_no_button_does_nothing(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    assistant = make(tmp_path, threads=True)
+    assistant.send_text("shut down my laptop")
+    asking(assistant)
+    assert assistant.answer(False)
+    settle(assistant)
+    assert lines(assistant, USER)[-1] == wording.NO
+    assert lines(assistant, SKILL)[-1] == "power · shutdown (failed)"
+    assert lines(assistant, NEON)[-1] == "OK, I didn't shut down the computer."
+    assert fake_pc.commands == []
+
+
+def test_the_answer_can_be_typed(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    assistant = make(tmp_path, threads=True)
+    assistant.send_text("restart my computer")
+    asking(assistant)
+    assert assistant.send_text("maybe")  # unclear: the question stays
+    assert lines(assistant, INFO)[-1] == wording.ANSWER_YES_OR_NO
+    assert assistant.question is not None
+    assert fake_pc.commands == []
+    assert assistant.send_text("yes please")
+    settle(assistant)
+    assert fake_pc.commands == [[SHUTDOWN, "/r", "/t", "0"]]
+    assert lines(assistant, NEON)[-1] == "Restarting the computer now."
+
+
+def test_closing_an_app_asks_first(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    from neon.pc.apps import CLOSE_SCRIPT, WINDOWS_SCRIPT
+
+    fake_pc.answers[WINDOWS_SCRIPT] = '[{"id": 101, "name": "notepad", "title": "Untitled - Notepad"}]'
+    fake_pc.answers[CLOSE_SCRIPT] = "1 1"
+    assistant = make(tmp_path, threads=True)
+    assistant.send_text("close notepad")
+    asking(assistant)
+    assert assistant.question is not None and assistant.question.text == "Close Notepad?"
+    assert fake_pc.scripts == [WINDOWS_SCRIPT]  # it only looked
+    assistant.answer(True)
+    settle(assistant)
+    assert fake_pc.scripts == [WINDOWS_SCRIPT, CLOSE_SCRIPT]
+    assert fake_pc.values() == {"NEON_CLOSE_IDS": "101"}
+    assert lines(assistant, NEON)[-1] == "Closed Notepad."
+
+
+def test_a_spoken_request_is_answered_by_voice(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    tts = MockTTS()
+    voice = voice_session([SPEECH, SPEECH], ["Lock my laptop.", "Yes."])
+    assistant = make(tmp_path, tts=tts, voice=voice, threads=True)
+    assert assistant.toggle_listening()
+    settle(assistant)
+    assert ChatMessage(USER, "Lock my laptop.", spoken=True) in assistant.messages
+    assert ChatMessage(USER, "Yes.", spoken=True) in assistant.messages  # Neon listened for the answer
+    assert fake_pc.calls == [("lock",)]
+    assert lines(assistant, NEON)[-1] == "Locked the computer."
+    assert tts.spoken == ["Lock the computer now?", "Locked the computer."]
+    assert assistant.machine.history.count(LISTENING) == 2
+    assert assistant.question is None
+
+
+def test_a_spoken_no(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    voice = voice_session([SPEECH, SPEECH], ["Shut down the computer.", "No, don't."])
+    assistant = make(tmp_path, voice=voice, threads=True)
+    assistant.toggle_listening()
+    settle(assistant)
+    assert lines(assistant, NEON)[-1] == "OK, I didn't shut down the computer."
+    assert fake_pc.commands == []
+
+
+def test_an_unclear_spoken_answer_leaves_the_buttons(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    voice = voice_session([SPEECH, SPEECH], ["Sign me out.", "Banana."])
+    assistant = make(tmp_path, voice=voice, threads=True)
+    assistant.toggle_listening()
+    wait_for(lambda: "Banana." in lines(assistant, USER) and assistant.state == IDLE, assistant)
+    assert lines(assistant, INFO)[-1] == wording.ANSWER_YES_OR_NO
+    assert assistant.question is not None  # still waiting: a button, a typed answer or the mic
+    assert assistant.mic_mode == MIC_READY
+    assert fake_pc.commands == []
+    assistant.answer(False)
+    settle(assistant)
+    assert lines(assistant, NEON)[-1] == "OK, I didn't sign you out."
+    assert fake_pc.commands == []
+
+
+def test_the_mic_answers_a_typed_request(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    voice = voice_session([SPEECH], ["yes"])
+    assistant = make(tmp_path, voice=voice, threads=True)
+    assistant.send_text("lock my laptop")
+    asking(assistant)
+    assert voice.microphone.streams == []  # a typed request: Neon doesn't listen by itself
+    assert assistant.mic_mode == MIC_READY
+    assert assistant.toggle_listening()
+    assert assistant.state == LISTENING
+    assert assistant.status == wording.SAY_YES_OR_NO
+    settle(assistant)
+    assert ChatMessage(USER, "yes", spoken=True) in assistant.messages
+    assert fake_pc.calls == [("lock",)]
+
+
+class RequestThenSlow(Microphone):
+    """The spoken request from a recording, then a microphone that keeps hearing speech until stopped."""
+
+    name = "slow"
+
+    def __init__(self, request: bytes) -> None:
+        self.request = FakeMicrophone([request])
+        self.slow = SlowMicrophone()
+
+    def open(self) -> AudioStream:
+        return self.request.open() if not self.request.streams else self.slow.open()
+
+
+def test_a_button_ends_the_listening_for_the_answer(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    microphone = RequestThenSlow(SPEECH)
+    settings = ListenSettings(max_seconds=60, no_speech_seconds=60, silence_seconds=30)
+    voice = VoiceSession(microphone, MockSTT(["Lock my laptop.", "hmm"]), MockTTS(), settings)
+    assistant = make(tmp_path, voice=voice, threads=True)
+    assistant.toggle_listening()
+    wait_for(lambda: assistant.question is not None and bool(microphone.slow.streams), assistant)
+    wait_for(lambda: assistant.state == LISTENING, assistant)
+    assert assistant.status == wording.SAY_YES_OR_NO
+    assert assistant.answer(True)  # quicker than saying it
+    settle(assistant)
+    assert microphone.slow.streams[0].closed  # Neon stopped listening
+    assert fake_pc.calls == [("lock",)]
+    assert "hmm" not in lines(assistant, USER)  # what was heard after the click is ignored
+    assert lines(assistant, NEON)[-1] == "Locked the computer."
+
+
+def test_no_answer_in_time_is_a_no(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    assistant = make(tmp_path, threads=True, question_seconds=0.2)
+    assistant.send_text("sign out")
+    settle(assistant)
+    assert wording.NO_ANSWER in lines(assistant, INFO)
+    assert lines(assistant, NEON)[-1] == "OK, I didn't sign you out."
+    assert assistant.question is None
+    assert fake_pc.commands == []
+
+
+def test_closing_the_window_during_a_question_is_a_no(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    assistant = make(tmp_path, threads=True)
+    assistant.send_text("shut down")
+    asking(assistant)
+    assistant.shutdown()
+    memory = assistant.agent.memory
+    deadline = time.monotonic() + 10
+    while memory.messages[-1].get("role") != "assistant" or memory.messages[-1].get("tool_calls"):
+        assert time.monotonic() < deadline, "the skill never finished"
+        time.sleep(0.01)
+    assert memory.messages[-1]["content"] == "OK, I didn't shut down the computer."
+    assert fake_pc.commands == []
+
+
+def test_answering_without_a_question(tmp_path: Path) -> None:
+    assistant = make(tmp_path)
+    assert not assistant.answer(True)
+    assert not assistant.answer(False)
+    assert lines(assistant, USER) == []
 
 
 # -- small helpers ---------------------------------------------------------------------------------

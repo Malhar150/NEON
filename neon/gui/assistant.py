@@ -10,6 +10,11 @@ another. Those threads never touch the window or the conversation directly.
 They post small events that :meth:`Assistant.process_events` applies on the
 window's own thread, so the window never freezes and nothing is changed from
 two threads at once. Tests drive the same class without any display.
+
+Skills that change something big (closing an app, shutting down) ask a yes/no
+question first. The question appears in the chat with Yes and No buttons
+(:attr:`Assistant.question`), is read aloud, and, when the request was
+spoken, Neon listens for the answer too. Nothing is done without a yes.
 """
 
 from __future__ import annotations
@@ -17,11 +22,13 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
 
 from neon.core import Agent, SkillCallRecord, TurnResult
+from neon.core.confirm import parse_yes_no
 from neon.gui import wording
 from neon.gui.recording import MicrophoneSwitch, NotifyingSTT
 from neon.gui.states import IDLE, LISTENING, SPEAKING, THINKING, StateMachine
@@ -62,6 +69,8 @@ COMMANDS = (
 
 #: How long a short note (such as "Neon is answering") stays in the status line.
 FLASH_SECONDS = 4.0
+#: How long a yes/no question waits for an answer before it counts as a no.
+QUESTION_SECONDS = 120.0
 
 Event = Callable[[], None]
 VoiceLoader = Callable[[], VoiceSession]
@@ -76,6 +85,44 @@ class ChatMessage:
     text: str
     #: For a user message: it was spoken, not typed.
     spoken: bool = False
+
+
+class Question:
+    """A skill's yes/no question ("Close Notepad?"), waiting for the user's answer.
+
+    The first answer wins, from any thread: a button, a typed "yes", or a spoken one.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        #: True for yes, False for no, None while waiting.
+        self.answer: bool | None = None
+        #: The user pressed the mic (or F2) to answer by voice.
+        self.listen = False
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+
+    @property
+    def answered(self) -> bool:
+        return self.answer is not None
+
+    def resolve(self, yes: bool) -> bool:
+        """Record the answer. Returns False when it had been answered already."""
+        with self._lock:
+            if self.answer is not None:
+                return False
+            self.answer = yes
+        self._wake.set()
+        return True
+
+    def ask_to_listen(self) -> None:
+        self.listen = True
+        self._wake.set()
+
+    def wait(self, timeout: float) -> None:
+        """Wait until something happens (an answer, a mic press) or ``timeout`` seconds pass."""
+        self._wake.wait(timeout)
+        self._wake.clear()
 
 
 class Assistant:
@@ -95,6 +142,7 @@ class Assistant:
         voice_problem: str = "",
         make_worker: WorkerFactory = BackgroundWorker,
         clock: Callable[[], float] = time.monotonic,
+        question_seconds: float = QUESTION_SECONDS,
     ) -> None:
         self.agent = agent
         self.tts = tts if tts is not None else SilentSpeech()
@@ -113,6 +161,10 @@ class Assistant:
         self.mic_level = 0.0
         #: True after /exit: the window closes itself.
         self.close_requested = False
+        #: A skill's yes/no question, shown with Yes and No buttons until it is answered.
+        self.question: Question | None = None
+        # Skills ask their yes/no questions here (on the worker thread).
+        agent.skills.context.ask = self.ask
 
         self._clock = clock
         self._load_voice = load_voice
@@ -129,6 +181,8 @@ class Assistant:
         self._loading_since = clock()
         self._download_headline: str | None = None  # set while the speech model downloads
         self._download_progress: tuple[int, float] = (0, 0.0)  # (bytes so far, seconds)
+        self._question_seconds = question_seconds
+        self._spoken_turn = False  # the request being answered was spoken
         self._started = False
         self._closed = False
 
@@ -150,6 +204,8 @@ class Assistant:
             return flash[0]
         if self.state == LISTENING:
             return self._detail or wording.LISTENING
+        if self.question is not None and self.state == IDLE:
+            return wording.ANSWER_PLEASE
         if self.state == THINKING:
             return self._detail or wording.THINKING
         if self.state == SPEAKING:
@@ -185,6 +241,8 @@ class Assistant:
             return MIC_LISTENING
         if self.voice is None:
             return MIC_LOADING if self.voice_loading else MIC_OFF
+        if self.question is not None and self.state == IDLE:
+            return MIC_READY  # answer the question by voice
         if self.busy or self.state != IDLE:
             return MIC_BUSY
         return MIC_READY
@@ -243,6 +301,14 @@ class Assistant:
             self._command(text)
             return True
         self._notice = None
+        if self.question is not None:  # typing the answer to a question
+            self._add(USER, text)
+            answer = parse_yes_no(text)
+            if answer is None:
+                self._info(wording.ANSWER_YES_OR_NO)
+            else:
+                self._answer_question(answer)
+            return True
         self._add(USER, text)
         if self.state == IDLE and not self.busy:
             self._go(THINKING, "")  # right away, so the orb reacts to the key press
@@ -277,8 +343,52 @@ class Assistant:
         self._threshold = None
         self._switch.arm()
         self.machine.go(LISTENING)  # right away, so the orb reacts to the key press
+        if self.question is not None:  # the answer to a question, by voice
+            self._detail = wording.SAY_YES_OR_NO
+            self.question.ask_to_listen()
+            return True
         self._submit(self._voice_turn)
         return True
+
+    def answer(self, yes: bool) -> bool:
+        """The Yes or No button. Returns False when there was no question."""
+        if self.question is None or self._closed:
+            return False
+        self._add(USER, wording.YES if yes else wording.NO)
+        return self._answer_question(yes)
+
+    def ask(self, text: str) -> bool:
+        """Ask a skill's yes/no question and wait for the answer (on the worker thread).
+
+        The question is shown with Yes and No buttons and read aloud. When the
+        request was spoken, Neon then listens for the answer; the mic (or F2)
+        listens again at any time. No answer within ``question_seconds`` is a no.
+        """
+        question = Question(text)
+        if self._closed:
+            return False
+        self._post(lambda: self._show_question(question))
+        if self.speaking:
+            self._post(lambda: self._go(SPEAKING))
+            self._speak(text)
+        self._post(lambda: self._go(IDLE))
+        if self._spoken_turn and self.voice is not None:
+            self._listen_for_answer(question, arm=True)
+        deadline = time.monotonic() + self._question_seconds
+        while not question.answered and not self._closed:
+            if question.listen:
+                question.listen = False
+                self._listen_for_answer(question)
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if question.resolve(False):
+                    self._post(lambda: self._info(wording.NO_ANSWER))
+                break
+            question.wait(min(remaining, 0.5))
+        question.resolve(False)  # closed while waiting: that is a no
+        self._post(lambda: self._question_done(question))
+        return question.answer is True
 
     def report_error(self, text: str) -> None:
         """Show a problem in the chat and the status line (for the window's own errors)."""
@@ -305,6 +415,8 @@ class Assistant:
         if self._closed:
             return
         self._closed = True
+        if self.question is not None:
+            self.question.resolve(False)
         if self._switch is not None:
             self._switch.stop()
         self._turns.stop()
@@ -363,8 +475,9 @@ class Assistant:
         for warning in self.agent.provider.health_check():
             self._post(lambda warning=warning: self._error(warning))
 
-    def _answer(self, text: str) -> None:
+    def _answer(self, text: str, *, spoken: bool = False) -> None:
         self._post(lambda: self._go(THINKING, ""))
+        self._spoken_turn = spoken
         result = self.agent.chat(text)
         self._post(lambda: self._show_result(result))
         if result.ok and self.speaking:
@@ -399,7 +512,36 @@ class Assistant:
             self._post(lambda: self._go(IDLE))
             return
         self._post(lambda: self._add(USER, heard, spoken=True))
-        self._answer(heard)
+        self._answer(heard, spoken=True)
+
+    def _listen_for_answer(self, question: Question, *, arm: bool = False) -> None:
+        """Listen for a spoken yes or no (on the worker thread)."""
+        voice, switch = self.voice, self._switch
+        if voice is None or switch is None or question.answered:
+            return
+        if arm:
+            switch.arm()
+            self._post(self._listening_for_answer)
+        heard: str | None = None
+        try:
+            heard = voice.listen(self._voice_line)
+        except Exception as exc:  # noqa: BLE001 - the buttons still work
+            log.error("Listening for an answer failed", exc_info=True)
+            message = with_details(f"Sorry, voice input failed: {exc}")
+            self._post(lambda: self._error(message))
+        finally:
+            self.mic_level = 0.0
+        if question.answered:
+            return  # a button was quicker
+        if heard:
+            self._post(lambda: self._add(USER, heard, spoken=True))
+        answer = parse_yes_no(heard)
+        if answer is None:
+            if heard:
+                self._post(lambda: self._info(wording.ANSWER_YES_OR_NO))
+            self._post(lambda: self._go(IDLE))
+        elif question.resolve(answer):
+            self._post(lambda: self._question_answered(question))
 
     def _voice_line(self, line: str) -> None:
         """What :meth:`VoiceSession.listen` reports, in the window's words."""
@@ -527,6 +669,33 @@ class Assistant:
         self.voice_problem = problem
         self._add(INFO if tone == TONE_INFO else ERROR, problem)
         self._notice = (wording.short_status(problem), tone)
+
+    def _show_question(self, question: Question) -> None:
+        self.question = question
+        self._notice = None
+        self._add(NEON, question.text)
+
+    def _answer_question(self, yes: bool) -> bool:
+        question = self.question
+        if question is None or not question.resolve(yes):
+            return False
+        self.question = None
+        if self.state == LISTENING and self._switch is not None:
+            self._switch.stop()  # the answer came another way: stop listening for it
+        return True
+
+    def _question_answered(self, question: Question) -> None:
+        if self.question is question:
+            self.question = None
+
+    def _question_done(self, question: Question) -> None:
+        self._question_answered(question)
+        if self.machine.can_go(THINKING):
+            self._go(THINKING, "")  # the skill carries on
+
+    def _listening_for_answer(self) -> None:
+        if self.machine.can_go(LISTENING):
+            self._go(LISTENING, wording.SAY_YES_OR_NO)
 
     def _cleared(self) -> None:
         self.messages = []

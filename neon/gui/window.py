@@ -1,8 +1,9 @@
 """The NEON window: tkinter widgets that show an :class:`~neon.gui.assistant.Assistant`.
 
 The window draws the orb, the status line, the chat and the message box, and
-passes typing, clicks and keys to the assistant. About 30 times a second it
-collects what the background threads have reported
+passes typing, clicks and keys to the assistant. When a skill asks a yes/no
+question ("Close Notepad?"), Yes and No buttons appear above the message box.
+About 30 times a second it collects what the background threads have reported
 (:meth:`Assistant.process_events`) and moves the orb on by one frame. It does
 no slow work itself, so it never freezes.
 """
@@ -19,7 +20,7 @@ from tkinter import ttk
 from types import TracebackType
 from typing import Callable
 
-from neon.gui import theme
+from neon.gui import theme, wording
 from neon.gui.assistant import (
     ERROR,
     MIC_BUSY,
@@ -32,6 +33,7 @@ from neon.gui.assistant import (
     USER,
     Assistant,
     ChatMessage,
+    Question,
     with_details,
 )
 from neon.gui.orb import (
@@ -162,6 +164,8 @@ class NeonWindow:
 
         self.chat = ChatView(root, self)
         self.chat.frame.pack(side="top", fill="both", expand=True)
+        # Shown above the message box while a skill waits for a yes or no.
+        self.question_bar = QuestionBar(root, self)
         root.bind("<Configure>", self._resized, add="+")
 
     def _bind_keys(self) -> None:
@@ -173,6 +177,8 @@ class NeonWindow:
         self.root.bind("<Control-space>", lambda event: self._toggle_mic())
         # F2 as well: some Windows keyboards use Ctrl+Space to switch the input language.
         self.root.bind("<F2>", lambda event: self._toggle_mic())
+        # Escape answers a question with No.
+        self.root.bind("<Escape>", lambda event: self.answer(False))
         self.root.bind_all("<MouseWheel>", self.chat.on_mouse_wheel, add="+")
         self.root.bind_all("<Button-4>", self.chat.on_mouse_wheel, add="+")
         self.root.bind_all("<Button-5>", self.chat.on_mouse_wheel, add="+")
@@ -180,6 +186,9 @@ class NeonWindow:
     def _resized(self, event: tk.Event) -> None:
         if event.widget is self.root:
             self.status_label.configure(wraplength=max(self.dp(120), event.width - 2 * self.dp(theme.SIDE_MARGIN)))
+            self.question_bar.label.configure(
+                wraplength=max(self.dp(120), event.width - 2 * self.dp(theme.SIDE_MARGIN) - self.dp(150))
+            )
 
     # -- actions ------------------------------------------------------------------
 
@@ -196,6 +205,13 @@ class NeonWindow:
             return
         if not self.assistant.toggle_listening():
             self.mic.tooltip.show_for(TOOLTIP_SHOW_MS)  # why not, right next to the button
+        self.refresh()
+
+    def answer(self, yes: bool) -> None:
+        """The Yes or No button of a question."""
+        if self.closed:
+            return
+        self.assistant.answer(yes)
         self.refresh()
 
     def close(self) -> None:
@@ -228,6 +244,7 @@ class NeonWindow:
         for message in assistant.messages[self._shown_count :]:
             self.chat.add(message)
         self._shown_count = len(assistant.messages)
+        self.question_bar.show(assistant.question)
         self.mic.show(assistant.mic_mode)
         self.mic.tooltip.update_text()
 
@@ -748,6 +765,83 @@ class MicButton:
         canvas.itemconfigure(self.cup, outline=ink)
         canvas.itemconfigure(self.slash, state="normal" if mode == MIC_OFF else "hidden")
         canvas.configure(cursor="hand2" if mode in (MIC_READY, MIC_LISTENING) else "")
+
+
+class QuestionBar:
+    """A skill's yes/no question ("Close Notepad?") with Yes and No buttons, above the message box."""
+
+    def __init__(self, root: tk.Misc, window: NeonWindow) -> None:
+        dp = window.dp
+        self.window = window
+        self.question: Question | None = None
+        self.frame = tk.Frame(root, bg=theme.BACKGROUND)
+        self.no = PillButton(self.frame, window, wording.NO, lambda: window.answer(False))
+        self.no.canvas.pack(side="right", padx=(dp(8), 0))
+        self.yes = PillButton(self.frame, window, wording.YES, lambda: window.answer(True), primary=True)
+        self.yes.canvas.pack(side="right")
+        self.label = tk.Label(
+            self.frame,
+            font=window.fonts.body,
+            fg=theme.TEXT,
+            bg=theme.BACKGROUND,
+            justify="left",
+            anchor="w",
+            wraplength=dp(theme.WINDOW_WIDTH - 2 * theme.SIDE_MARGIN - 150),
+        )
+        self.label.pack(side="left", fill="x", expand=True)
+
+    @property
+    def visible(self) -> bool:
+        return self.question is not None
+
+    def show(self, question: Question | None) -> None:
+        if question is self.question:
+            return
+        self.question = question
+        if question is None:
+            self.frame.pack_forget()
+            return
+        self.label.configure(text=question.text)
+        window = self.window
+        margin = window.dp(theme.SIDE_MARGIN)
+        # Between the chat and the message box (the chat gives up the room).
+        self.frame.pack(side="bottom", fill="x", padx=margin, pady=(window.dp(10), 0), before=window.chat.frame)
+        # The chat is now shorter: keep the question, its newest message, in view.
+        window.root.update_idletasks()
+        window.chat.canvas.yview_moveto(1.0)
+
+
+class PillButton:
+    """A rounded button with a word on it (Yes, No)."""
+
+    def __init__(
+        self, parent: tk.Misc, window: NeonWindow, text: str, on_click: Callable[[], None], *, primary: bool = False
+    ) -> None:
+        dp = window.dp
+        font = window.fonts.body
+        self.width = font.measure(text) + dp(40)
+        self.height = font.metrics("linespace") + dp(16)
+        self.fill, self.hover_fill = (theme.YES_FILL, theme.YES_HOVER) if primary else (theme.NO_FILL, theme.NO_HOVER)
+        self.on_click = on_click
+        canvas = self.canvas = tk.Canvas(
+            parent, width=self.width, height=self.height, bg=theme.BACKGROUND, highlightthickness=0, bd=0, cursor="hand2"
+        )
+        self.shape = rounded_rectangle(
+            canvas,
+            1,
+            1,
+            self.width - 1,
+            self.height - 1,
+            self.height // 2,
+            fill=self.fill,
+            outline=self.fill if primary else theme.BORDER,
+        )
+        self.text = canvas.create_text(
+            self.width / 2, self.height / 2, text=text, font=font, fill=theme.YES_TEXT if primary else theme.TEXT
+        )
+        canvas.bind("<Button-1>", lambda event: self.on_click())
+        canvas.bind("<Enter>", lambda event: canvas.itemconfigure(self.shape, fill=self.hover_fill), add="+")
+        canvas.bind("<Leave>", lambda event: canvas.itemconfigure(self.shape, fill=self.fill), add="+")
 
 
 class LevelMeter:
