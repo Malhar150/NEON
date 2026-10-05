@@ -11,6 +11,7 @@ import pytest
 from neon.config import Settings
 from neon.core import DEFAULT_SYSTEM_PROMPT, Agent, build_agent
 from neon.core.agent import EMPTY_REPLY
+from neon.core.router import route
 from neon.llm import LLMConnectionError, LLMResponse, MockProvider, ToolCall
 from neon.memory import ConversationMemory
 from neon.skills import SkillRegistry
@@ -236,6 +237,7 @@ def test_build_agent_wires_everything(tmp_path: Path) -> None:
     assert {"add_note", "calculator", "get_datetime", "list_notes", "web_search", "open_app", "volume"} <= set(
         agent.skills.names()
     )
+    assert agent.router is route
 
     agent.chat("add note wired")
     assert (tmp_path / "store" / "notes.json").exists()

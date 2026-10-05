@@ -174,6 +174,10 @@ def _capabilities(available: set[str]) -> str:
         examples.append("'list my notes'")
     if "web_search" in available:
         examples.append("'search for python news'")
+    if "open_app" in available:
+        examples.append("'open notepad'")
+    if "volume" in available:
+        examples.append("'volume up'")
     if not examples:
         return "No skills are available right now."
     return "Try: " + ", ".join(examples) + "."

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from neon.config import DEFAULT_MAX_STEPS
 from neon.core.honesty import claims_action, honest_reply
 from neon.core.prompts import DEFAULT_SYSTEM_PROMPT
-from neon.llm.base import LLMError, LLMProvider, Message
+from neon.core.router import Command
+from neon.llm.base import LLMError, LLMProvider, Message, ToolCall
 from neon.memory.history import ConversationMemory
 from neon.skills.registry import SkillRegistry, SkillResult
 
@@ -17,6 +18,9 @@ log = logging.getLogger(__name__)
 
 DEFAULT_HISTORY_WINDOW = 40
 EMPTY_REPLY = "Sorry, I didn't get an answer from the model. Please try again."
+
+#: Finds plain commands that run without the model (see :func:`neon.core.router.route`).
+Router = Callable[[str], "Command | None"]
 
 
 @dataclass
@@ -38,6 +42,8 @@ class TurnResult:
     ok: bool = True
     #: The model claimed an action no skill had done, so its reply was replaced.
     corrected: bool = False
+    #: A plain command ("open notepad") that ran straight away, without the model.
+    routed: bool = False
 
 
 class Agent:
@@ -51,6 +57,10 @@ class Agent:
     A reply that claims an action ("File Explorer has been opened.") when no
     action skill succeeded in that turn is replaced with an honest one, so
     Neon never says it did something it did not do.
+
+    With a ``router``, plain commands such as "open notepad" or "volume up"
+    skip the model: the router names the skill, it runs at once, and its
+    result is the reply.
     """
 
     def __init__(
@@ -62,6 +72,7 @@ class Agent:
         max_steps: int = DEFAULT_MAX_STEPS,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         history_window: int = DEFAULT_HISTORY_WINDOW,
+        router: Router | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -73,12 +84,16 @@ class Agent:
         self.max_steps = max_steps
         self.system_prompt = system_prompt
         self.history_window = history_window
+        self.router = router
 
     def chat(self, user_text: str) -> TurnResult:
         """Answer one user message. Model failures become a readable reply."""
         text = user_text.strip()
         if not text:
             return TurnResult(reply="Please type a message.", ok=False)
+        command = self._route(text)
+        if command is not None:
+            return self._run_command(text, command)
 
         turn_start = len(self.memory)
         self.memory.add({"role": "user", "content": text})
@@ -129,6 +144,39 @@ class Agent:
         self._save()
         return TurnResult(reply=reply, skill_calls=calls, steps=steps, ok=False)
 
+    def _route(self, text: str) -> Command | None:
+        """The plain command in ``text`` that one of the skills can run, if any."""
+        if self.router is None:
+            return None
+        try:
+            command = self.router(text)
+        except Exception:  # noqa: BLE001 - a router bug must not stop the chat
+            log.error("The command router failed on %r", text, exc_info=True)
+            return None
+        if command is None or command.skill not in self.skills:
+            return None
+        return command
+
+    def _run_command(self, text: str, command: Command) -> TurnResult:
+        """Run a plain command's skill straight away; its result is the reply."""
+        turn_start = len(self.memory)
+        call = ToolCall(command.skill, dict(command.arguments))
+        self.memory.add({"role": "user", "content": text})
+        # Recorded like a model's skill call, so the model knows what happened in later turns.
+        self.memory.add({"role": "assistant", "content": "", "tool_calls": [call.to_message()]})
+        try:
+            result = self.skills.execute(call.name, call.arguments)
+        except BaseException:  # Ctrl+C while a skill asks for a yes
+            self.memory.truncate(turn_start)
+            raise
+        log.info("Command %r ran %s(%r): %s", text, call.name, call.arguments, "done" if result.ok else "failed")
+        self.memory.add({"role": "tool", "content": result.output, "tool_name": call.name})
+        reply = command_reply(result)
+        self.memory.add({"role": "assistant", "content": reply})
+        self._save()
+        record = SkillCallRecord(call.name, call.arguments, result)
+        return TurnResult(reply=reply, skill_calls=[record], steps=0, routed=True)
+
     def _made_up_action(self, reply: str, calls: list[SkillCallRecord]) -> bool:
         """True when ``reply`` claims an action but no action skill succeeded in this turn."""
         if any(call.result.ok and self._is_action(call.name) for call in calls):
@@ -160,3 +208,11 @@ class Agent:
             self.memory.save()
         except OSError as exc:
             log.warning("Could not save the conversation history: %s", exc)
+
+
+def command_reply(result: SkillResult) -> str:
+    """What Neon says after a plain command: the skill's own words (they are written for the user)."""
+    output = result.output.strip()
+    if not result.ok and output.lower().startswith("error:"):
+        output = output[len("error:") :].strip()
+    return output or ("Done." if result.ok else "Sorry, that didn't work.")

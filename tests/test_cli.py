@@ -17,6 +17,7 @@ import cli
 from neon.config import Settings
 from neon.core import build_agent
 from neon.llm import MockProvider, OllamaProvider
+from neon.pc.mock import FakeWindows
 from tests.conftest import ROOT
 
 
@@ -202,6 +203,38 @@ def test_ctrl_c_during_a_reply_is_survivable(tmp_path: Path) -> None:
     assert "Neon> back again" in written
 
 
+def test_pc_commands_run_at_once_even_with_the_mock_provider(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, fake_pc: FakeWindows
+) -> None:
+    code, out, err = run_cli(
+        monkeypatch,
+        capsys,
+        tmp_path,
+        ["open notepad", "volume up", "play lofi beats on youtube", "open downloads", "/exit"],
+    )
+    assert code == 0, err
+    assert '  [skill] open_app {"name": "notepad"}' in out
+    assert "Neon> Opened Notepad." in out
+    assert "Neon> Turned the volume up by about 10%." in out
+    assert 'Neon> Opened YouTube results for "lofi beats" in your browser.' in out
+    assert "Neon> Opened Downloads." in out
+    assert fake_pc.started == [
+        "notepad.exe",
+        "https://www.youtube.com/results?search_query=lofi+beats",
+        "shell:Downloads",
+    ]
+
+
+def test_pc_commands_say_plainly_that_they_need_windows(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, out, err = run_cli(monkeypatch, capsys, tmp_path, ["open file explorer", "/exit"])
+    assert code == 0, err
+    assert '  [skill] open_app {"name": "file explorer"}  (failed)' in out
+    assert "Neon> PC control only works on Windows, so nothing was done." in out
+    assert "has been opened" not in out
+
+
 def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as info:
         cli.main(["--version"])
@@ -236,3 +269,21 @@ def test_cli_as_a_subprocess(tmp_path: Path) -> None:
     assert completed.stderr == ""  # the log goes to the file, not the terminal
     saved = (tmp_path / "data" / "neon.log").read_text(encoding="utf-8")
     assert "NEON 0.3.0 started" in saved and "Mode: text | provider mock" in saved
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="on Windows this would really open Notepad")
+def test_pc_commands_as_a_subprocess(tmp_path: Path) -> None:
+    """``python cli.py --provider mock`` answers PC commands at once, and honestly, off Windows."""
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / "cli.py"), "--provider", "mock", "--env-file", str(tmp_path / "missing.env")],
+        input="open file explorer\nvolume up\n/exit\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "NEON_DATA_DIR": str(tmp_path / "data"), "PYTHONIOENCODING": "utf-8"},
+        cwd=tmp_path,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.count("Neon> PC control only works on Windows, so nothing was done.") == 2
+    assert completed.stderr == ""

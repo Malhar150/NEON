@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import re
 
-#: What Neon says instead of a made-up action when no skill was even tried.
-CANT_DO_THAT = "Sorry, I can't do that yet, so nothing was opened or changed."
+#: What Neon says instead of a made-up action when no skill that changes things was even tried.
+CANT_DO_THAT = "Sorry, I couldn't do that, so nothing was opened or changed."
 #: What Neon says instead of a made-up action when a skill was tried and failed.
 DIDNT_WORK = "Sorry, that didn't work: {reason}"
 

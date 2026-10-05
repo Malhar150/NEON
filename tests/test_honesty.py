@@ -6,14 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from neon.core import DEFAULT_SYSTEM_PROMPT, Agent
+from neon.config import Settings
+from neon.core import DEFAULT_SYSTEM_PROMPT, Agent, build_agent
 from neon.core.honesty import CANT_DO_THAT, claims_action, honest_reply
 from neon.llm import MockProvider, ToolCall
 from neon.memory import ConversationMemory
+from neon.pc.mock import FakeWindows
 from neon.skills import SkillError, SkillRegistry, skill
 from neon.skills.registry import SkillContext, discover_skills
 
-# The reply Malhar got after typing "open file explorer" (no skill can open apps).
+# The reply Malhar got after typing "open file explorer" (before Neon could open apps).
 MADE_UP = (
     "I'm sorry, it seems I'm not connected to a search provider right now. Let me try to open "
     "File Explorer for you instead. Please wait for a moment... File Explorer has been opened."
@@ -188,3 +190,57 @@ def test_saving_a_note_counts_as_an_action(agent_parts: tuple[SkillRegistry, Con
     assert result.reply == "Your note has been saved."
     result, _ = chat(agent_parts, ["Your note has been saved."], "note eggs")
     assert result.reply == CANT_DO_THAT
+
+
+# -- with the real PC skills ------------------------------------------------------------------
+
+
+def pc_agent(tmp_path: Path, script: list) -> Agent:  # type: ignore[type-arg]
+    return build_agent(Settings(provider="mock", data_dir=tmp_path / "data"), provider=MockProvider(script))
+
+
+def test_a_real_open_backs_up_the_claim(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    agent = pc_agent(tmp_path, [ToolCall("open_app", {"name": "file explorer"}), "I've opened File Explorer for you."])
+    result = agent.chat("could you get file explorer up on screen")  # not a plain command: the model decides
+    assert not result.routed
+    assert result.reply == "I've opened File Explorer for you."
+    assert not result.corrected
+    assert fake_pc.started == [r"C:\Windows\explorer.exe"]
+
+
+def test_a_claim_without_the_skill_is_still_caught(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    agent = pc_agent(tmp_path, ["File Explorer is now open."])
+    result = agent.chat("could you get file explorer up on screen")
+    assert result.reply == CANT_DO_THAT
+    assert result.corrected
+    assert fake_pc.calls == []  # and indeed nothing was opened
+
+
+def test_a_failed_pc_skill_is_explained_not_hidden(tmp_path: Path) -> None:
+    agent = pc_agent(tmp_path, [ToolCall("open_app", {"name": "notepad"}), "Notepad has been opened."])
+    result = agent.chat("could you get notepad going")  # not Windows here, so open_app fails
+    assert result.reply == "Sorry, that didn't work: PC control only works on Windows, so nothing was done."
+    assert result.corrected
+
+
+def test_reading_the_battery_does_not_make_a_lock_claim_true(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    agent = pc_agent(tmp_path, [ToolCall("battery_status", {}), "I've locked your computer."])
+    result = agent.chat("check my battery and then secure my machine")
+    assert result.reply == CANT_DO_THAT
+    assert ("lock",) not in fake_pc.calls
+
+
+def test_a_declined_power_action_cannot_be_claimed(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    agent = pc_agent(tmp_path, [ToolCall("power", {"action": "shutdown"}), "Shutting down your computer now."])
+    agent.skills.context.ask = lambda question: False
+    result = agent.chat("I'm done for today, power everything off")
+    assert result.reply == "Sorry, that didn't work: OK, I didn't shut down the computer."
+    assert fake_pc.commands == []
+
+
+def test_plain_commands_are_answered_by_the_skill_itself(tmp_path: Path, fake_pc: FakeWindows) -> None:
+    agent = pc_agent(tmp_path, [])
+    result = agent.chat("open file explorer")  # Malhar's request: now it really opens
+    assert result.routed and result.reply == "Opened File Explorer."
+    assert fake_pc.started == [r"C:\Windows\explorer.exe"]
+    assert not result.corrected
