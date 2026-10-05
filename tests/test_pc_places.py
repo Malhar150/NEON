@@ -71,7 +71,9 @@ def test_unknown_folder_names(fake_pc: FakeWindows, registry: SkillRegistry) -> 
     assert fake_pc.calls == []
 
 
-@pytest.mark.parametrize("path", ["\\\\attacker\\share", "//attacker/share", "%NEON_SHARE%\\x"])
+@pytest.mark.parametrize(
+    "path", ["\\\\attacker\\share", "//attacker/share", "/\\attacker\\share", "\\/attacker/share", "%NEON_SHARE%\\x"]
+)
 def test_network_locations_are_never_opened(fake_pc: FakeWindows, registry: SkillRegistry, path: str) -> None:
     fake_pc.environ["NEON_SHARE"] = "\\\\attacker\\share"  # type: ignore[index]
     result = registry.execute("open_folder", {"folder": path})

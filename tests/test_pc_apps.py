@@ -218,6 +218,35 @@ def test_an_empty_name(fake_pc: FakeWindows, registry: SkillRegistry) -> None:
     assert fake_pc.calls == []
 
 
+def test_find_app_only_looks(fake_pc: FakeWindows, tmp_path: Path) -> None:
+    """The resolver behind "open X" names the app without opening anything."""
+    notepad = apps.find_app(fake_pc, "notepad")
+    assert (notepad.name, notepad.target, notepad.source) == ("Notepad", "notepad.exe", apps.BUILT_IN)
+    explorer = apps.find_app(fake_pc, "file explorer")
+    assert (explorer.name, explorer.target) == ("File Explorer", r"C:\Windows\explorer.exe")
+    assert fake_pc.calls == []  # no searching for built-in apps
+
+    common = start_menu(tmp_path, fake_pc, "VideoLAN/VLC media player.lnk")
+    fake_pc.answers[START_APPS_SCRIPT] = STORE_APPS
+    vlc = apps.find_app(fake_pc, "vlc")
+    assert (vlc.name, vlc.target, vlc.source) == ("VLC media player", str(common / "VideoLAN" / "VLC media player.lnk"), apps.SHORTCUT)
+    spotify = apps.find_app(fake_pc, "spotify")
+    assert (spotify.target, spotify.source) == (r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", apps.STORE)
+    with pytest.raises(PCError) as missing:
+        apps.find_app(fake_pc, "vlcc player")
+    assert str(missing.value).startswith(
+        "I couldn't find an app called 'vlcc player' on this PC, so nothing was opened. "
+        "The closest matches are: VLC media player"
+    )
+    assert fake_pc.started == []  # nothing was ever opened
+    assert fake_pc.scripts == [START_APPS_SCRIPT, START_APPS_SCRIPT]  # only listed, for Spotify and the miss
+
+
+def test_find_app_elsewhere() -> None:
+    with pytest.raises(PCError, match="only works on Windows"):
+        apps.find_app(FakeWindows(windows=False), "notepad")
+
+
 @pytest.mark.parametrize("name", HOSTILE_NAMES)
 def test_hostile_names_are_only_ever_names(fake_pc: FakeWindows, registry: SkillRegistry, name: str) -> None:
     fake_pc.answers[START_APPS_SCRIPT] = STORE_APPS

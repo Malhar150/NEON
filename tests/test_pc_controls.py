@@ -191,6 +191,13 @@ def test_brightness_mistakes(fake_pc: FakeWindows, registry: SkillRegistry) -> N
     )
 
 
+def test_reading_the_brightness_changes_nothing(fake_pc: FakeWindows) -> None:
+    brightness_at(fake_pc, 35)
+    assert controls.current_brightness(fake_pc) == 35
+    assert fake_pc.values() == {"NEON_BRIGHTNESS_ACTION": "get"}
+    assert len(fake_pc.calls) == 1
+
+
 # -- screenshots and the battery -------------------------------------------------------------------
 
 

@@ -27,9 +27,9 @@ import json
 import logging
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from neon.pc.system import PCError, System, require_yes
 from neon.skills.registry import SkillContext
@@ -336,43 +336,70 @@ def find_start_apps(system: System) -> list[App]:
 # -- opening ---------------------------------------------------------------------------
 
 
+def matching_apps(system: System, name: str, seen: list[str] | None = None) -> Iterator[App]:
+    """The apps called ``name``, best first, looking only as far as needed.
+
+    First the built-in app, then the best Start Menu shortcut, then the best
+    app from ``Get-StartApps``; each only when it matches well enough. Only
+    looks: nothing is opened. The names of every app looked at are added to
+    ``seen``, for the "closest matches" when nothing fits.
+    """
+    seen = seen if seen is not None else []
+    seen.extend(app.name for app in BUILT_IN_APPS)
+    app = built_in_app(name)
+    if app is not None:
+        # File Explorer by its full path, so a program called explorer.exe elsewhere is never picked.
+        yield replace(app, target=system.windows_program("explorer.exe")) if app is FILE_EXPLORER else app
+    for find in (find_shortcuts, find_start_apps):
+        apps = find(system)
+        seen.extend(app.name for app in apps)
+        found, score = best_match(name, apps)
+        if found is not None and score >= ACCEPT_SCORE:
+            yield found
+
+
+def find_app(system: System, name: str) -> App:
+    """The app that "open ``name``" would open, without opening it.
+
+    Raises :class:`PCError` (with the closest names) when there is none.
+    """
+    system.require_windows()
+    shown = _app_name(name, "open")
+    seen: list[str] = []
+    for app in matching_apps(system, shown, seen):
+        return app
+    raise _no_app(shown, seen)
+
+
 def open_app(system: System, name: str) -> str:
     """Open the app called ``name``. Raises :class:`PCError` (with the closest names) when there is none."""
     system.require_windows()
-    shown = " ".join(name.split()).strip(" .")
-    if not clean_name(shown):
-        raise PCError("Which app should I open? Say its name, for example 'open notepad'.")
-
+    shown = _app_name(name, "open")
     tried: list[str] = []
-    app = built_in_app(shown)
-    if app is not None:
-        target = system.windows_program("explorer.exe") if app is FILE_EXPLORER else app.target
-        opened = _launch(system, app, target, tried)
+    seen: list[str] = []
+    for app in matching_apps(system, shown, seen):
+        opened = _launch(system, app, app.target, tried)
         if opened:
             return opened
-
-    shortcuts = find_shortcuts(system)
-    found, score = best_match(shown, shortcuts)
-    if found is not None and score >= ACCEPT_SCORE:
-        opened = _launch(system, found, found.target, tried)
-        if opened:
-            return opened
-
-    start_apps = find_start_apps(system)
-    found, score = best_match(shown, start_apps)
-    if found is not None and score >= ACCEPT_SCORE:
-        opened = _launch(system, found, found.target, tried)
-        if opened:
-            return opened
-
     if tried:
         raise PCError(f"Windows couldn't open {tried[0]}, so nothing was opened.")
-    known = [app.name for app in BUILT_IN_APPS] + [app.name for app in shortcuts] + [app.name for app in start_apps]
-    closest = closest_names(shown, known)
+    raise _no_app(shown, seen)
+
+
+def _app_name(name: str, verb: str) -> str:
+    """The name as the user said it, tidied up; :class:`PCError` when there is no name at all."""
+    shown = " ".join(name.split()).strip(" .")
+    if not clean_name(shown):
+        raise PCError(f"Which app should I {verb}? Say its name, for example '{verb} notepad'.")
+    return shown
+
+
+def _no_app(shown: str, seen: list[str]) -> PCError:
     message = f"I couldn't find an app called '{shown}' on this PC, so nothing was opened."
+    closest = closest_names(shown, seen)
     if closest:
         message += " The closest matches are: " + ", ".join(closest) + "."
-    raise PCError(message)
+    return PCError(message)
 
 
 def _launch(system: System, app: App, target: str, tried: list[str]) -> str | None:
@@ -450,9 +477,7 @@ def window_score(name: str, window: OpenWindow, app: App | None = None) -> float
 def close_app(system: System, name: str, context: SkillContext | None) -> str:
     """Close the open app called ``name``, after the user said yes."""
     system.require_windows()
-    shown = " ".join(name.split()).strip(" .")
-    if not clean_name(shown):
-        raise PCError("Which app should I close? Say its name, for example 'close notepad'.")
+    shown = _app_name(name, "close")
     app = built_in_app(shown)
     if app is FILE_EXPLORER:
         return _close_file_explorer(system, context)

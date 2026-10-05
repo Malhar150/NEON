@@ -122,7 +122,7 @@ def open_folder(system: System, folder: str) -> str:
         return f"Opened {label}."
 
     path = expand_path(system, shown)
-    if path.startswith(("\\\\", "//")):
+    if is_network_path(path):
         raise PCError("I only open folders on this computer, not network locations, so nothing was opened.")
     if not looks_like_path(shown) or not os.path.isabs(path):
         raise PCError(
@@ -133,6 +133,11 @@ def open_folder(system: System, folder: str) -> str:
         raise PCError(f"There's no folder at {path}, so nothing was opened.")
     _start(system, path, path, operation="explore")
     return f"Opened {path}."
+
+
+def is_network_path(path: str) -> bool:
+    """True for \\\\server\\share and every other spelling Windows reads that way (//, \\/, /\\)."""
+    return len(path) >= 2 and path[0] in "\\/" and path[1] in "\\/"
 
 
 def expand_path(system: System, text: str) -> str:

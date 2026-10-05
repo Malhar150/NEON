@@ -288,13 +288,19 @@ def change_brightness(system: System, action: str, percent: int | None = None) -
     if action == "set" and percent is None:
         raise PCError("What should I set the brightness to? Say a number from 0 to 100.")
     target = _percent(percent, DEFAULT_STEP, "brightness", minimum=0 if action == "set" else 1)
-    current = _brightness(system, {"NEON_BRIGHTNESS_ACTION": "get"})[0]
+    current = current_brightness(system)
     if action == "up":
         target = min(100, current + target)
     elif action == "down":
         target = max(0, current - target)
     after = _brightness(system, {"NEON_BRIGHTNESS_ACTION": "set", "NEON_BRIGHTNESS_LEVEL": str(target)})[1]
     return f"Set the screen brightness to {after}%."
+
+
+def current_brightness(system: System) -> int:
+    """The built-in screen's brightness in percent (nothing is changed)."""
+    system.require_windows()
+    return _brightness(system, {"NEON_BRIGHTNESS_ACTION": "get"})[0]
 
 
 def _brightness(system: System, values: dict[str, str]) -> tuple[int, int]:
