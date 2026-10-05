@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
 import time
 import tkinter as tk
 from tkinter import font as tkfont
@@ -401,6 +402,7 @@ class ChatView:
         self.messages: list[ChatMessage] = []
         self._width = 0
         self._bottom = self.top
+        self._wheel = 0  # mouse-wheel movement not yet scrolled (touchpads send small amounts)
 
     def add(self, message: ChatMessage) -> None:
         at_end = self.canvas.yview()[1] >= 0.999
@@ -422,18 +424,26 @@ class ChatView:
         return [self.canvas.itemcget(item, "text") for item in self.canvas.find_withtag("body")]
 
     def on_mouse_wheel(self, event: tk.Event) -> None:
+        """Scroll the chat: one notch of a mouse wheel moves three lines.
+
+        Windows sends 120 per notch (touchpads send smaller amounts, which add
+        up), macOS sends a few units per step, and Linux sends buttons 4 and 5.
+        """
         if not self.scrollbar_shown:
             return
-        if getattr(event, "num", None) == 4:
-            steps = -3
-        elif getattr(event, "num", None) == 5:
-            steps = 3
+        number = getattr(event, "num", None)
+        if number in (4, 5):
+            steps = -3 if number == 4 else 3
         else:
             delta = int(getattr(event, "delta", 0) or 0)
-            if not delta:
-                return
-            steps = -3 * max(1, abs(delta) // 120) if delta > 0 else 3 * max(1, abs(delta) // 120)
-        self.canvas.yview_scroll(steps, "units")
+            if sys.platform == "darwin":
+                steps = -delta
+            else:
+                self._wheel -= delta * 3
+                steps = int(self._wheel / 120)
+                self._wheel -= steps * 120
+        if steps:
+            self.canvas.yview_scroll(steps, "units")
 
     # -- drawing ------------------------------------------------------------------
 

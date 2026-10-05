@@ -291,10 +291,14 @@ def test_a_long_chat_scrolls_and_survives_resizing(make_window: Callable[..., Ne
     chat = window.chat
     assert chat.scrollbar_shown
     assert chat.canvas.yview()[1] == pytest.approx(1.0)  # the newest message is in view
-    chat.on_mouse_wheel(SimpleNamespace(num=None, delta=120))  # Windows and macOS
     chat.on_mouse_wheel(SimpleNamespace(num=4, delta=0))  # Linux
     pump(window, 0.05)
+    after_linux = chat.canvas.yview()[0]
     assert chat.canvas.yview()[1] < 1.0
+    for _ in range(4):
+        chat.on_mouse_wheel(SimpleNamespace(num=None, delta=30))  # a touchpad: small amounts add up
+    pump(window, 0.05)
+    assert chat.canvas.yview()[0] < after_linux
     texts = chat.item_texts()
     window.root.geometry(f"{window.dp(theme.MIN_WIDTH)}x{window.dp(theme.MIN_HEIGHT)}")
     pump(window, 0.3)
