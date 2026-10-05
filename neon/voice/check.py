@@ -12,8 +12,8 @@ import sys
 import time
 from typing import Callable
 
-from neon.config import Settings
-from neon.voice.audio import Recording, record
+from neon.config import Settings, VoiceSettings
+from neon.voice.audio import ListenSettings, Recording, record, speech_thresholds
 from neon.voice.errors import VoiceDependencyError, VoiceError, require
 from neon.voice.microphone import SoundDeviceMicrophone, list_microphones
 from neon.voice.stt import FasterWhisperSTT
@@ -85,7 +85,7 @@ def run_voice_check(
     mic_setting = voice.mic_device if voice.mic_device not in (None, "") else "system default"
     write(
         f"Settings: speech model {voice.stt_model}, microphone {mic_setting}, "
-        f"speech threshold {voice.speech_threshold:g}"
+        f"speech threshold at most {voice.speech_threshold:g}"
     )
 
     # 1. The optional packages.
@@ -176,7 +176,7 @@ def run_voice_check(
         except VoiceError as exc:
             report.fail("Recording failed", str(exc))
         else:
-            _check_levels(report, recording, voice.speech_threshold)
+            _check_levels(report, recording, voice)
 
     # 6. Recognizing the recording.
     if stt is None or recording is None:
@@ -206,15 +206,17 @@ def run_voice_check(
     return 0
 
 
-def _check_levels(report: _Report, recording: Recording, threshold: float) -> None:
+def _check_levels(report: _Report, recording: Recording, voice: VoiceSettings) -> None:
     loudest = recording.peak_level
     background = recording.background_level
     seconds = f"{recording.duration:.1f}"
     if loudest == 0.0:
         report.fail(f"Microphone level: {seconds} s of pure silence (all zeros)", _PRIVACY_FIX)
         return
+    # The same threshold voice mode would use here: a little above the background noise.
+    threshold, _ = speech_thresholds(background, ListenSettings.from_voice_settings(voice))
     suggestion = suggest_threshold(background, loudest)
-    measured = f"loudest {loudest:.2g}, background {background:.2g}, speech threshold {threshold:g}"
+    measured = f"loudest {loudest:.2g}, background {background:.2g}, speech threshold {threshold:.2g}"
     if loudest < threshold:
         fix = (
             "Speak louder or closer to the microphone, or raise its volume in Windows Settings > "

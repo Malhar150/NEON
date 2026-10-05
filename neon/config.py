@@ -96,7 +96,9 @@ class VoiceSettings:
     silence_seconds: float = DEFAULT_SILENCE_SECONDS
     #: Hard limit for one recording, in seconds.
     max_listen_seconds: float = DEFAULT_MAX_LISTEN_SECONDS
-    #: Microphone level (RMS, 0 to 1) that counts as speech.
+    #: The most a microphone level (RMS, 0 to 1) has to be to count as speech. Neon
+    #: measures the background noise as it starts listening and uses a lower
+    #: threshold when the room (or the microphone) is quiet.
     speech_threshold: float = DEFAULT_SPEECH_THRESHOLD
     #: "auto" speaks replies with the system voice; "off" only prints them.
     tts: str = DEFAULT_TTS

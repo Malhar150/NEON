@@ -83,7 +83,7 @@ def test_everything_passes(parts: Parts, tmp_path: Any) -> None:
     assert statuses(lines) == ["PASS"] * 6
     text = "\n".join(lines)
     assert lines[0] == "NEON voice check"
-    assert "Settings: speech model base.en, microphone headset, speech threshold 0.01" in text
+    assert "Settings: speech model base.en, microphone headset, speech threshold at most 0.01" in text
     assert "PASS  Voice packages: faster-whisper 1.2.1, sounddevice 0.5.6, numpy 2.4.6" in text
     assert "PASS  Microphones: 2 found" in text
     assert "      1: Microphone Array (Realtek(R) Au (default)" in text
@@ -92,7 +92,7 @@ def test_everything_passes(parts: Parts, tmp_path: Any) -> None:
     assert "Voices: Microsoft David Desktop, Microsoft Zira Desktop (choose one with NEON_TTS_VOICE in .env)" in text
     assert "PASS  Speech model: base.en loaded in" in text
     assert 'say "testing one two three" now...' in text
-    assert "PASS  Microphone level: 3.0 s recorded (loudest 0.12, background 0.0029, speech threshold 0.01)" in text
+    assert "PASS  Microphone level: 3.0 s recorded (loudest 0.12, background 0.0029, speech threshold 0.0088)" in text
     assert 'PASS  Heard: "Testing one, two, three."' in text
     assert lines[-1] == "All checks passed. Start voice mode with: python cli.py --voice"
 
@@ -143,15 +143,26 @@ def test_silent_microphone(parts: Parts) -> None:
     assert "SKIP  Speech recognition (the recording was silent)" in lines
 
 
-def test_voice_too_quiet(parts: Parts) -> None:
+def test_a_quiet_laptop_microphone_passes(parts: Parts) -> None:
+    """Below the 0.01 setting, but well above the background noise: Neon adapts to it."""
     parts.recording = noise(1.0, level=0.0008) + tone(1.5, level=0.004) + noise(1.0, level=0.0008)
+    code, lines = run_check()
+    assert code == 0
+    assert any(
+        line.startswith("PASS  Microphone level: 3.0 s recorded (loudest 0.004, background 0.00078, speech threshold 0.0023)")
+        for line in lines
+    )
+
+
+def test_voice_too_quiet(parts: Parts) -> None:
+    parts.recording = noise(1.0, level=0.0008) + tone(1.5, level=0.0016) + noise(1.0, level=0.0008)
     code, lines = run_check()
     assert code == 1
     fail = next(line for line in lines if line.startswith("FAIL"))
-    assert fail.startswith("FAIL  Microphone level: your voice was too quiet (loudest 0.004")
+    assert fail.startswith("FAIL  Microphone level: your voice was too quiet (loudest 0.0016")
     fix = lines[lines.index(fail) + 1]
     assert "raise its volume" in fix
-    assert "Or set NEON_SPEECH_THRESHOLD=0.0018 in .env." in fix
+    assert "Or set NEON_SPEECH_THRESHOLD=0.0011 in .env." in fix
 
 
 def test_noisy_room(parts: Parts) -> None:

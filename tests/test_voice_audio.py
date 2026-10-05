@@ -16,6 +16,7 @@ from neon.voice.audio import (
     level,
     listen,
     record,
+    speech_thresholds,
 )
 from neon.voice.mock import FakeAudioStream, FakeMicrophone, noise, silence, tone
 
@@ -95,10 +96,63 @@ def test_a_short_click_is_not_speech() -> None:
     assert recording.stop_reason == STOP_NO_SPEECH
 
 
-def test_sound_below_the_threshold_is_not_speech() -> None:
-    quiet = tone(3.0, level=0.005)
-    assert not run(quiet + silence(5.0))[0].heard_speech
-    assert run(quiet + silence(5.0), ListenSettings(threshold=0.002))[0].heard_speech
+def test_sound_close_to_the_background_noise_is_not_speech() -> None:
+    hum = noise(1.0) + tone(3.0, level=0.005) + noise(5.0)  # background noise is about 0.003
+    recording = run(hum)[0]
+    assert not recording.heard_speech
+    assert recording.threshold == pytest.approx(0.0085, abs=0.0006)  # three times the noise
+    # NEON_SPEECH_THRESHOLD is the most Neon ever asks for: lowering it makes Neon keener.
+    assert run(hum, ListenSettings(threshold=0.002))[0].heard_speech
+
+
+def test_a_quiet_laptop_microphone_is_heard() -> None:
+    """A normal voice on a quiet microphone stays below 0.01, the default threshold."""
+    recording, _ = run(noise(0.5, level=0.0004) + tone(1.0, level=0.004) + noise(3.0, level=0.0004))
+    assert recording.heard_speech
+    assert recording.stop_reason == STOP_SILENCE
+    assert recording.threshold == pytest.approx(0.0015)  # the lowest it goes
+    assert recording.duration == pytest.approx(0.3 + 1.0 + 1.0, abs=0.1)
+
+
+def test_speech_that_starts_at_once_is_still_found() -> None:
+    """Talking before the background noise was measured: found once a pause shows the noise."""
+    recording, _ = run(tone(1.0, level=0.004) + noise(4.0, level=0.0004))
+    assert recording.heard_speech
+    assert recording.stop_reason == STOP_SILENCE
+    assert recording.pcm.startswith(tone(1.0, level=0.004)[:960])
+    assert recording.duration == pytest.approx(2.0, abs=0.1)
+
+
+def test_soft_word_endings_do_not_cut_the_sentence_short() -> None:
+    soft_ending = tone(1.5, level=0.0045)  # under the start threshold, over the hold level
+    recording, _ = run(noise(0.5, level=0.002) + tone(0.5, level=0.05) + soft_ending + noise(3.0, level=0.002))
+    assert recording.stop_reason == STOP_SILENCE
+    assert recording.duration == pytest.approx(0.3 + 0.5 + 1.5 + 1.0, abs=0.1)
+
+
+def test_the_threshold_is_reported_as_it_is_measured() -> None:
+    seen: list[float] = []
+    fake = stream(tone(1.0, level=0.004) + noise(4.0, level=0.0004))
+    recording = listen(fake, RATE, ListenSettings(), on_threshold=seen.append)
+    assert seen[0] == 0.01  # while the voice hid the noise
+    assert seen[-1] == pytest.approx(0.0015)
+    assert recording.threshold == seen[-1]
+
+
+def test_calibration_can_be_turned_off() -> None:
+    settings = ListenSettings(calibration_seconds=0)
+    quiet = noise(0.5, level=0.0004) + tone(1.0, level=0.004) + noise(6.0, level=0.0004)
+    recording, _ = run(quiet, settings)
+    assert not recording.heard_speech
+    assert recording.threshold == 0.01
+
+
+def test_speech_thresholds() -> None:
+    settings = ListenSettings()
+    assert speech_thresholds(0.0, settings) == (0.0015, 0.0009)  # digital silence
+    assert speech_thresholds(0.001, settings) == pytest.approx((0.003, 0.002))
+    assert speech_thresholds(0.05, settings) == (0.01, 0.01)  # louder than the setting: the setting
+    assert speech_thresholds(0.001, ListenSettings(calibration_seconds=0)) == pytest.approx((0.01, 0.006))
 
 
 def test_leading_silence_is_trimmed_but_the_first_word_is_kept() -> None:
