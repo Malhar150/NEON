@@ -24,6 +24,7 @@ from typing import Callable
 from neon import __version__
 from neon.config import PROVIDERS, ConfigError, Settings, load_settings
 from neon.core import Agent, SkillCallRecord, build_agent
+from neon.core.confirm import parse_yes_no
 from neon.gui.app import run_gui
 from neon.llm import create_provider
 from neon.logs import configure_console, current_log_file, details_hint, log_file
@@ -39,6 +40,11 @@ COMMANDS = (
     ("/exit", "Quit Neon (also /quit, Ctrl+C or Ctrl+D)"),
 )
 VOICE_HINT = "Press Enter and speak (Neon stops listening when you pause), or type a message."
+CONFIRM_PROMPT = "Yes or no? "
+CONFIRM_PROMPT_VOICE = "Yes or no? (type it, or press Enter and say it) "
+NOT_UNDERSTOOD = "  Please answer yes or no."
+#: How many unclear answers before a question counts as a no.
+CONFIRM_ATTEMPTS = 3
 
 log = logging.getLogger("neon.cli")
 
@@ -140,7 +146,12 @@ def run_repl(
 
     With ``voice``, an empty line starts listening (push-to-talk) and every
     reply is also spoken. Typed messages work the same in both modes.
+
+    Skills that change something big (closing an app, shutting down) ask a
+    yes/no question here first; see :class:`Confirmation`.
     """
+    confirm = Confirmation(read, write, voice)
+    agent.skills.context.ask = confirm
     while True:
         try:
             line = read(PROMPT)
@@ -149,6 +160,7 @@ def run_repl(
             write("Goodbye.")
             return 0
         text = line.strip()
+        confirm.spoken = False
         if not text:
             if voice is None:
                 continue
@@ -156,6 +168,7 @@ def run_repl(
             if not heard:
                 continue
             text = heard
+            confirm.spoken = True
         elif text.startswith("/"):
             command = text.split()[0].lower()
             if command in ("/exit", "/quit"):
@@ -182,6 +195,50 @@ def run_repl(
         for call in result.skill_calls:
             write(format_skill_call(call))
         _reply(result.reply, write, voice)
+
+
+class Confirmation:
+    """Asks a skill's yes/no question in the terminal ("Close Notepad?").
+
+    In voice mode the question is spoken too, and when the request itself was
+    spoken Neon listens for the answer straight away. Typing works in every
+    mode (an empty line listens again in voice mode). Anything but a clear yes,
+    including Ctrl+C and the end of input, counts as a no.
+    """
+
+    def __init__(
+        self,
+        read: Callable[[str], str],
+        write: Callable[[str], None],
+        voice: VoiceSession | None = None,
+    ) -> None:
+        self.read = read
+        self.write = write
+        self.voice = voice
+        #: The current request was spoken, so the answer is listened for first.
+        self.spoken = False
+
+    def __call__(self, question: str) -> bool:
+        voice, write = self.voice, self.write
+        _reply(question, write, voice)
+        if voice is not None and self.spoken:
+            answer = parse_yes_no(_listen(voice, write))
+            if answer is not None:
+                return answer
+        for _ in range(CONFIRM_ATTEMPTS):
+            try:
+                line = self.read(CONFIRM_PROMPT_VOICE if voice is not None else CONFIRM_PROMPT)
+            except (EOFError, KeyboardInterrupt):
+                write("")
+                return False
+            text = line.strip()
+            if not text and voice is not None:
+                text = _listen(voice, write) or ""
+            answer = parse_yes_no(text)
+            if answer is not None:
+                return answer
+            write(NOT_UNDERSTOOD)
+        return False
 
 
 def _listen(voice: VoiceSession, write: Callable[[str], None]) -> str | None:
