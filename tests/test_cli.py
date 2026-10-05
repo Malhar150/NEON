@@ -57,7 +57,7 @@ def test_scripted_session(
         ],
     )
     assert code == 0
-    assert "NEON v0.3.0 (text mode)" in out
+    assert "NEON v0.4.0 (text mode)" in out
     assert "Model: mock (rule-based)" in out
     assert "Neon> It is Sunday, 4 October 2026, 18:30 local time" in out
     assert '  [skill] calculator {"expression": "(2 + 3) * 4"}' in out
@@ -239,7 +239,7 @@ def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as info:
         cli.main(["--version"])
     assert info.value.code == 0
-    assert "NEON 0.3.0" in capsys.readouterr().out
+    assert "NEON 0.4.0" in capsys.readouterr().out
 
 
 def test_cli_as_a_subprocess(tmp_path: Path) -> None:
@@ -268,7 +268,7 @@ def test_cli_as_a_subprocess(tmp_path: Path) -> None:
     assert "Traceback" not in completed.stdout + completed.stderr
     assert completed.stderr == ""  # the log goes to the file, not the terminal
     saved = (tmp_path / "data" / "neon.log").read_text(encoding="utf-8")
-    assert "NEON 0.3.0 started" in saved and "Mode: text | provider mock" in saved
+    assert "NEON 0.4.0 started" in saved and "Mode: text | provider mock" in saved
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="on Windows this would really open Notepad")
