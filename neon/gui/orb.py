@@ -159,7 +159,7 @@ def look(state: str, t: float, level: float = 0.0) -> OrbFrame:
     color = STATE_COLORS[state]
     if state == LISTENING:
         pulse = math.sin(2 * math.pi * t / 1.4)
-        core = 0.42 * (1 + 0.03 * pulse + 0.16 * level)
+        core = 0.45 * (1 + 0.03 * pulse + 0.16 * level)
         glow_radius = 0.9 + 0.06 * level
         rings = tuple(
             Ring(
@@ -172,24 +172,24 @@ def look(state: str, t: float, level: float = 0.0) -> OrbFrame:
         return OrbFrame(color, core, glow_radius, 0.52 + 0.25 * level, 0.6, rings=rings)
     if state == THINKING:
         pulse = math.sin(2 * math.pi * t / 0.9)
-        core = 0.39 * (1 + 0.025 * pulse)
-        orbit = 0.55
+        core = 0.42 * (1 + 0.025 * pulse)
+        orbit = 0.6
         arcs = (
             Arc(orbit, (t * 150) % 360, 70, 0.95),
             Arc(orbit + 0.06, (200 - t * 105) % 360, 42, 0.7, 0.016),
             Arc(orbit - 0.04, (90 + t * 230) % 360, 24, 0.55, 0.014),
         )
-        return OrbFrame(color, core, 0.84, 0.48 + 0.07 * pulse, 0.5, arcs=arcs)
+        return OrbFrame(color, core, 0.86, 0.48 + 0.07 * pulse, 0.5, arcs=arcs)
     if state == SPEAKING:
         energy = speech_envelope(t)
-        core = 0.41 * (1 + 0.1 * energy)
+        core = 0.44 * (1 + 0.1 * energy)
         rings = tuple(
             Ring(core + 0.03 + (0.92 - core - 0.03) * phase, ripple(phase, 0.42, fade=2.4), 0.012)
             for phase in ((t / 1.3 + index / 2) % 1.0 for index in range(2))
         )
         return OrbFrame(color, core, 0.86 + 0.06 * energy, 0.5 + 0.25 * energy, 0.62, rings=rings)
     breath = math.sin(2 * math.pi * t / IDLE_PERIOD)
-    return OrbFrame(color, 0.4 * (1 + 0.035 * breath), 0.86 + 0.04 * breath, 0.42 + 0.1 * breath, 0.55)
+    return OrbFrame(color, 0.43 * (1 + 0.035 * breath), 0.88 + 0.04 * breath, 0.42 + 0.1 * breath, 0.55)
 
 
 def ripple(phase: float, strength: float, *, fade: float = 1.6) -> float:

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Chat with NEON in the terminal, by typing or by voice.
+"""Chat with NEON in the terminal, by typing or by voice, or in a window.
 
     python cli.py                    # use the settings in .env
     python cli.py --provider mock    # try Neon without Ollama
     python cli.py --voice            # press Enter, speak, and hear the reply
     python cli.py --voice-check      # test the microphone, speech model and voice
+    python cli.py --gui              # open the NEON window
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import Callable
 from neon import __version__
 from neon.config import PROVIDERS, ConfigError, load_settings
 from neon.core import Agent, SkillCallRecord, build_agent
+from neon.gui.app import run_gui
 from neon.llm import create_provider
 from neon.voice import VoiceDependencyError, VoiceError, VoiceSession, create_voice_session
 from neon.voice.check import run_voice_check
@@ -65,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
             print("")
             print("Voice check cancelled.")
             return 1
+
+    if args.gui:
+        return run_gui(settings, debug=args.debug)
 
     voice: VoiceSession | None = None
     if args.voice:
@@ -241,6 +246,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--voice-check",
         action="store_true",
         help="test the microphone, speech recognition and speech output, then exit",
+    )
+    mode.add_argument(
+        "--gui",
+        action="store_true",
+        help="open the NEON window: chat by typing or push-to-talk (Ctrl+Space)",
     )
     parser.add_argument(
         "--env-file",

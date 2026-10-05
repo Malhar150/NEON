@@ -100,7 +100,7 @@ def test_push_to_talk_end_to_end(
     )
     assert code == 0, err
     assert err == ""
-    assert "NEON v0.2.0 (voice mode)" in out
+    assert "NEON v0.3.0 (voice mode)" in out
     assert "Using the offline mock provider" in out
     assert "Speech recognition: mock (scripted) | Voice: mock | Microphone: fake microphone" in out
     assert "Loading the speech model scripted..." in out
@@ -155,7 +155,7 @@ def test_text_mode_is_unchanged(
     monkeypatch.setattr(cli, "create_provider", lambda settings: parts.provider)
     code, out, _ = run_cli(monkeypatch, capsys, tmp_path, ["", "   ", "/help", "calculate 2+2", "/exit"])
     assert code == 0
-    assert "NEON v0.2.0 (text mode)" in out
+    assert "NEON v0.3.0 (text mode)" in out
     assert LISTENING not in out
     assert "Talk: press Enter" not in out
     assert "Neon> 2+2 = 4" in out
