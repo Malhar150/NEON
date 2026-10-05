@@ -63,7 +63,8 @@ def test_scripted_session(
     assert "Neon> (2 + 3) * 4 = 20" in out
     assert "Neon> Saved note #1: buy milk" in out
     assert "1. buy milk (added " in out
-    assert "Neon> Web search is not connected yet" in out
+    assert '  [skill] web_search {"query": "python news"}  (failed)' in out
+    assert "Neon> Sorry, that didn't work: Web search isn't set up yet" in out
     assert "Conversation history cleared. Your notes are kept." in out
     assert out.rstrip().endswith("Goodbye.")
     assert "never read" not in out

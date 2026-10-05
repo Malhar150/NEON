@@ -63,6 +63,9 @@ class Skill:
     parameters: dict[str, Any]
     func: Callable[..., Any]
     wants_context: bool = False
+    #: True for skills that change something (open an app, save a note, ...). Neon
+    #: only lets a reply claim that something was done when such a skill succeeded.
+    action: bool = False
 
     def to_tool_schema(self) -> dict[str, Any]:
         """The OpenAI/Ollama-style tool definition passed to the model."""
@@ -81,6 +84,7 @@ def skill(
     *,
     description: str | None = None,
     parameters: dict[str, Any] | None = None,
+    action: bool = False,
 ) -> Any:
     """Mark a function as a Neon skill.
 
@@ -101,6 +105,9 @@ def skill(
     ``name`` defaults to the function name and ``description`` to its docstring.
     ``parameters`` is a JSON schema for the arguments (no arguments if omitted).
     Add a ``context`` parameter to receive the :class:`SkillContext`.
+    Set ``action=True`` for a skill that changes something (it opens an app,
+    saves a file, turns the volume up, ...): Neon only lets a reply say that
+    something was done when an action skill succeeded in that turn.
     The function returns a string (or any JSON-serializable value) for the
     model, and raises :class:`SkillError` to report a problem.
     """
@@ -110,7 +117,7 @@ def skill(
         return func
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        setattr(func, SKILL_ATTR, _build_skill(func, name, description, parameters))
+        setattr(func, SKILL_ATTR, _build_skill(func, name, description, parameters, action))
         return func
 
     return decorator
@@ -121,6 +128,7 @@ def _build_skill(
     name: str | None,
     description: str | None,
     parameters: dict[str, Any] | None,
+    action: bool = False,
 ) -> Skill:
     if not callable(func):
         raise SkillDefinitionError(f"@skill must decorate a function, not {func!r}")
@@ -172,6 +180,7 @@ def _build_skill(
         parameters=schema,
         func=func,
         wants_context=CONTEXT_PARAM in params,
+        action=bool(action),
     )
 
 

@@ -221,7 +221,7 @@ def test_rule_based_mock_end_to_end(registry: SkillRegistry, memory: Conversatio
     assert agent.chat("calculate 2 + 3 * 4").reply == "2 + 3 * 4 = 14"
     assert agent.chat("add note buy milk").reply == "Saved note #1: buy milk"
     assert "1. buy milk" in agent.chat("list my notes").reply
-    assert "not connected yet" in agent.chat("search for neon lights").reply
+    assert "Web search isn't set up yet" in agent.chat("search for neon lights").reply
     assert agent.chat("calculate 1/0").reply == "Sorry, that didn't work: division by zero"
 
 

@@ -447,3 +447,16 @@ def test_describe_parameters() -> None:
         )
         == "a (string, required), b (integer or null, optional), c (any, optional)"
     )
+
+
+def test_action_flag() -> None:
+    @skill(description="Change something.", action=True)
+    def change() -> str:
+        return "changed"
+
+    @skill(description="Read something.")
+    def read() -> str:
+        return "read"
+
+    assert change.__neon_skill__.action  # type: ignore[attr-defined]
+    assert not read.__neon_skill__.action  # type: ignore[attr-defined]
