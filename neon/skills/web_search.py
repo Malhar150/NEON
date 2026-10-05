@@ -10,8 +10,9 @@ NOT_SET_UP = "Web search isn't set up yet, so I couldn't search{about}, and noth
 @skill(
     name="web_search",
     description=(
-        "Search the web. Not set up yet: it only reports that web search is unavailable. "
-        "Use it only when the user asks to search the web, never to open apps or do anything else."
+        "Search the web and read the results. Not set up yet: it only reports that web search is "
+        "unavailable. To show the user search results in their browser, use search_in_browser instead. "
+        "Never use it to open apps or do anything else."
     ),
     parameters={
         "type": "object",

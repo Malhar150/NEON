@@ -44,6 +44,19 @@ class SkillContext:
 
     data_dir: Path = field(default_factory=lambda: Path("data"))
     settings: Any = None
+    #: Asks the user a yes/no question and returns True only for a clear yes. The
+    #: terminal chat and the window set it; without it, nothing that needs a yes is done.
+    ask: Callable[[str], bool] | None = None
+
+    def confirm(self, question: str) -> bool | None:
+        """Ask the user ``question``: True for yes, False for no, None when there is no way to ask."""
+        if self.ask is None:
+            return None
+        try:
+            return self.ask(question) is True
+        except Exception:  # noqa: BLE001 - a broken question counts as "no"
+            log.warning("Could not ask the user %r", question, exc_info=True)
+            return False
 
 
 @dataclass(frozen=True)

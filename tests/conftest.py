@@ -13,6 +13,8 @@ from typing import Iterator
 
 import pytest
 
+from neon.pc import system as pc_system
+from neon.pc.mock import FakeWindows
 from neon.skills.registry import SkillContext, SkillRegistry, discover_skills
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +43,24 @@ def _isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make sure a developer's own environment cannot change test results."""
     for name in NEON_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_pc() -> Iterator[None]:
+    """PC skills never touch the real computer in tests: by default they act as if it were not Windows."""
+    previous = pc_system.use(pc_system.System(windows=False))
+    try:
+        yield
+    finally:
+        pc_system.use(previous)
+
+
+@pytest.fixture
+def fake_pc() -> FakeWindows:
+    """A pretend Windows PC that the PC skills use: it records every call and launches nothing."""
+    fake = FakeWindows()
+    pc_system.use(fake)
+    return fake
 
 
 @pytest.fixture

@@ -21,5 +21,6 @@ def test_web_search_is_described_as_not_set_up(registry: SkillRegistry) -> None:
     skill = registry.get("web_search")
     assert skill is not None
     assert "Not set up yet" in skill.description
-    assert "never to open apps" in skill.description
+    assert "Never use it to open apps" in skill.description
+    assert "use search_in_browser instead" in skill.description
     assert not skill.action
