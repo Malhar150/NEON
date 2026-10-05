@@ -38,14 +38,14 @@ class MicrophoneInfo:
     is_default: bool
 
 
-def list_microphones() -> list[MicrophoneInfo]:
+def list_microphones(sd: Any = None) -> list[MicrophoneInfo]:
     """The microphones PortAudio can see.
 
     Windows lists every microphone once per audio driver (MME, DirectSound,
     WASAPI, ...); to keep the list readable only the devices of the default
     driver are shown, unless it has none.
     """
-    sd = require("sounddevice")
+    sd = sd if sd is not None else require("sounddevice")
     try:
         devices = list(sd.query_devices())
         host_apis = list(sd.query_hostapis())
@@ -77,6 +77,25 @@ def list_microphones() -> list[MicrophoneInfo]:
     return found
 
 
+def describe_microphones(found: list[MicrophoneInfo], *, skip: int | None = None) -> str:
+    """``1: Microphone Array (default), 2: Headset Microphone`` for messages."""
+    return ", ".join(
+        f"{mic.index}: {mic.name}{' (default)' if mic.is_default else ''}" for mic in found if mic.index != skip
+    )
+
+
+def _choices(sd: Any) -> str:
+    """The microphones to choose from, for an error message (never raises)."""
+    try:
+        found = list_microphones(sd)
+    except Exception:  # noqa: BLE001 - the message is still useful without the list
+        log.debug("Could not list the microphones", exc_info=True)
+        return ""
+    if not found:
+        return " No microphones were found at all."
+    return f" Microphones: {describe_microphones(found)}."
+
+
 def find_microphone(sd: Any, wanted: int | str | None) -> int | None:
     """Turn ``NEON_MIC_DEVICE`` into a device number (None means the system default)."""
     if wanted is None or wanted == "":
@@ -93,28 +112,31 @@ def find_microphone(sd: Any, wanted: int | str | None) -> int | None:
         if wanted in inputs:
             return wanted
         raise VoiceError(
-            f"NEON_MIC_DEVICE={wanted} is not a microphone. {_VOICE_CHECK_HINT} to see the "
-            "microphones and their numbers."
+            f"NEON_MIC_DEVICE={wanted} is not a microphone.{_choices(sd)} Set NEON_MIC_DEVICE in "
+            f".env to one of these numbers (or part of a name), or leave it blank for the default. "
+            f"{_VOICE_CHECK_HINT} to test it."
         )
     needle = wanted.strip().lower()
     matches = [index for index in inputs if needle in str(devices[index].get("name", "")).lower()]
     if not matches:
         raise VoiceError(
-            f"No microphone name contains {wanted!r} (NEON_MIC_DEVICE). {_VOICE_CHECK_HINT} "
-            "to see the microphones."
+            f"No microphone name contains {wanted!r} (NEON_MIC_DEVICE).{_choices(sd)} Set "
+            "NEON_MIC_DEVICE in .env to one of these numbers (or part of a name), or leave it blank "
+            f"for the default. {_VOICE_CHECK_HINT} to test it."
         )
     preferred = [index for index in matches if devices[index].get("hostapi") == default_api]
     return (preferred or matches)[0]
 
 
-def microphone_error(exc: BaseException) -> VoiceError:
-    """Turn a PortAudio error into a message with a fix."""
+def microphone_error(exc: BaseException, sd: Any = None) -> VoiceError:
+    """Turn a PortAudio error into a message with a fix (and, given ``sd``, the microphones)."""
     detail = str(exc).strip() or type(exc).__name__
     lowered = detail.lower()
+    choices = _choices(sd) if sd is not None else ""
     if "querying device -1" in lowered or "no default input" in lowered:
         return VoiceError(
             "No microphone was found. Plug one in (or turn it on in Windows Settings > System > "
-            f"Sound > Input), then restart Neon. {_VOICE_CHECK_HINT}"
+            f"Sound > Input), then restart Neon.{choices} {_VOICE_CHECK_HINT}"
         )
     if "unanticipated host error" in lowered or "-9999" in lowered:
         return VoiceError(
@@ -129,9 +151,9 @@ def microphone_error(exc: BaseException) -> VoiceError:
     if any(text in lowered for text in ("invalid device", "invalid number of channels", "-9996", "-9998")):
         return VoiceError(
             f"This microphone cannot be used ({detail}). Pick another one with NEON_MIC_DEVICE "
-            f"in .env. {_VOICE_CHECK_HINT} to see the list."
+            f"in .env.{choices or ' ' + _VOICE_CHECK_HINT + ' to see the list.'}"
         )
-    return VoiceError(f"Could not use the microphone ({detail}). {_VOICE_CHECK_HINT}")
+    return VoiceError(f"Could not use the microphone ({detail}).{choices} {_VOICE_CHECK_HINT}")
 
 
 class SoundDeviceStream(AudioStream):
@@ -140,7 +162,9 @@ class SoundDeviceStream(AudioStream):
     def __init__(self, sd: Any, device: int | None, block_seconds: float = BLOCK_SECONDS) -> None:
         self._stream: Any = None
         self._queue: queue.Queue[bytes] = queue.Queue()
+        self._warned = False
         self.sample_rate = _pick_sample_rate(sd, device)
+        log.info("Opening the microphone (device %s) at %d Hz", "default" if device is None else device, self.sample_rate)
         try:
             self._stream = sd.RawInputStream(
                 samplerate=self.sample_rate,
@@ -153,13 +177,18 @@ class SoundDeviceStream(AudioStream):
             self._stream.start()
         except Exception as exc:  # noqa: BLE001 - PortAudioError, ValueError, ...
             self.close()
-            raise microphone_error(exc) from exc
+            raise microphone_error(exc, sd) from exc
 
     def _callback(self, indata: Any, frames: int, time_info: Any, status: Any) -> None:
-        # Runs on PortAudio's thread: only hand the audio over.
-        if status:
-            log.debug("Microphone status: %s", status)
-        self._queue.put(bytes(indata))
+        # Runs on PortAudio's thread: only hand the audio over, and never raise
+        # (an error here would silently stop the recording).
+        try:
+            if status and not self._warned:
+                self._warned = True
+                log.info("Microphone status: %s", status)
+            self._queue.put(bytes(indata))
+        except Exception:  # noqa: BLE001
+            log.error("The microphone callback failed", exc_info=True)
 
     def __iter__(self) -> Iterator[bytes]:
         while True:
@@ -201,9 +230,24 @@ class SoundDeviceMicrophone(Microphone):
         self.device = find_microphone(self._sd, device)
         self.block_seconds = block_seconds
         self.name = self._device_name()
+        log.info("Microphone: %s (NEON_MIC_DEVICE=%s)", self.name, "" if device is None else device)
 
     def open(self) -> AudioStream:
         return SoundDeviceStream(self._sd, self.device, self.block_seconds)
+
+    def others(self) -> str:
+        found = self._list()
+        current = self.device if self.device is not None else next(
+            (mic.index for mic in found if mic.is_default), None
+        )
+        return describe_microphones(found, skip=current)
+
+    def _list(self) -> list[MicrophoneInfo]:
+        try:
+            return list_microphones(self._sd)
+        except Exception:  # noqa: BLE001 - only used to make a message more helpful
+            log.debug("Could not list the microphones", exc_info=True)
+            return []
 
     def _device_name(self) -> str:
         try:
@@ -223,5 +267,5 @@ def _pick_sample_rate(sd: Any, device: int | None) -> int:
     try:
         rate = int(sd.query_devices(device, "input")["default_samplerate"])
     except Exception as exc:  # noqa: BLE001
-        raise microphone_error(exc) from exc
+        raise microphone_error(exc, sd) from exc
     return rate if rate > 0 else TARGET_SAMPLE_RATE

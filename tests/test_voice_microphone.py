@@ -180,6 +180,33 @@ def test_find_microphone_errors(sd: FakeSoundDevice, wanted: int | str, message:
     with pytest.raises(VoiceError, match=message) as info:
         find_microphone(sd, wanted)
     assert "python cli.py --voice-check" in str(info.value)
+    # The message lists the microphones, so the right one can be picked at once.
+    assert (
+        "Microphones: 0: Microsoft Sound Mapper - Input, 1: Microphone Array (Realtek(R) Au (default), "
+        "2: Headset Microphone (Jabra Evol. Set NEON_MIC_DEVICE in .env to one of these numbers"
+    ) in str(info.value)
+
+
+def test_the_other_microphones(sd: FakeSoundDevice) -> None:
+    assert SoundDeviceMicrophone().others() == "0: Microsoft Sound Mapper - Input, 2: Headset Microphone (Jabra Evol"
+    assert SoundDeviceMicrophone("headset").others() == (
+        "0: Microsoft Sound Mapper - Input, 1: Microphone Array (Realtek(R) Au (default)"
+    )
+
+
+def test_listing_other_microphones_never_fails(sd: FakeSoundDevice, monkeypatch: pytest.MonkeyPatch) -> None:
+    microphone = SoundDeviceMicrophone()
+    monkeypatch.setattr(sd, "query_hostapis", lambda: 1 / 0)
+    assert microphone.others() == ""
+
+
+def test_a_failing_callback_is_logged_not_raised(sd: FakeSoundDevice, caplog: pytest.LogCaptureFixture) -> None:
+    sd.blocks = [tone(0.03)]
+    with SoundDeviceMicrophone().open() as stream:
+        callback = sd.streams[0].kwargs["callback"]
+        callback(object(), 0, None, None)  # bytes(object()) fails
+        assert next(iter(stream)) == tone(0.03)
+    assert "The microphone callback failed" in caplog.text
 
 
 def test_records_through_the_callback(sd: FakeSoundDevice) -> None:
@@ -229,8 +256,18 @@ def test_no_default_microphone(sd: FakeSoundDevice) -> None:
     sd.hostapis[0]["default_input_device"] = -1
     microphone = SoundDeviceMicrophone()
     assert microphone.describe() == "system default"
-    with pytest.raises(VoiceError, match="No microphone was found"):
+    with pytest.raises(VoiceError, match="No microphone was found") as info:
         microphone.open()
+    # Windows has no default microphone, but there are some: name them.
+    assert "Microphones: 0: Microsoft Sound Mapper - Input, 1: Microphone Array (Realtek(R) Au, 2:" in str(info.value)
+
+
+def test_no_microphone_at_all(sd: FakeSoundDevice) -> None:
+    sd.hostapis[0]["default_input_device"] = -1
+    for entry in sd.devices:
+        entry["max_input_channels"] = 0
+    with pytest.raises(VoiceError, match="No microphones were found at all"):
+        SoundDeviceMicrophone().open()
 
 
 def test_open_failure_is_explained_and_cleaned_up(sd: FakeSoundDevice) -> None:

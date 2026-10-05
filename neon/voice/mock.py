@@ -117,9 +117,11 @@ class FakeMicrophone(Microphone):
         *,
         sample_rate: int = DEFAULT_SAMPLE_RATE,
         block_seconds: float = DEFAULT_BLOCK_SECONDS,
+        others: str = "",
     ) -> None:
         self.sample_rate = sample_rate
         self.block_seconds = block_seconds
+        self._others = others
         self._recordings: deque[Take] = deque(recordings)
         #: Every stream opened so far, for inspection in tests.
         self.streams: list[FakeAudioStream] = []
@@ -134,6 +136,9 @@ class FakeMicrophone(Microphone):
             stream = FakeAudioStream(take, sample_rate=self.sample_rate, block_seconds=self.block_seconds)
         self.streams.append(stream)
         return stream
+
+    def others(self) -> str:
+        return self._others
 
 
 Transcript = Union[str, BaseException]

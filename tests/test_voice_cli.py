@@ -168,7 +168,11 @@ def test_nothing_heard_then_typing(
     parts = VoiceParts([noise(8.0)])
     code, out, _ = run_cli(monkeypatch, capsys, tmp_path, ["", "calculate 1+1", "/exit"], "--voice", parts=parts)
     assert code == 0
-    assert "I didn't hear anything. Press Enter and speak, or type your message." in out
+    assert "  I didn't hear you speak: the loudest sound was 0.00" in out
+    assert "Neon listened to: fake microphone." in out
+    log_file = tmp_path / "data" / "neon.log"
+    assert f"Details are saved in {log_file}." in out
+    assert "Recorded 5.0 s from fake microphone: no speech" in log_file.read_text(encoding="utf-8")
     assert parts.stt.calls == []
     assert "Neon> 1+1 = 2" in out
     assert parts.tts.spoken == ["1+1 = 2."]  # type: ignore[attr-defined]
@@ -264,8 +268,12 @@ def test_speech_model_download_failure(
     code, out, err = run_cli(monkeypatch, capsys, tmp_path, ["hello"], "--voice", parts=parts)
     assert code == 1
     assert "Loading the speech model scripted..." in out
-    assert err.strip() == "Could not start voice mode: Could not download the speech model base.en (offline)."
+    assert err.strip() == (
+        "Could not start voice mode: Could not download the speech model base.en (offline). "
+        f"Details are saved in {tmp_path / 'data' / 'neon.log'}."
+    )
     assert "Traceback" not in out + err
+    assert "Traceback" in (tmp_path / "data" / "neon.log").read_text(encoding="utf-8")
 
 
 def test_unexpected_voice_setup_error(
@@ -277,7 +285,9 @@ def test_unexpected_voice_setup_error(
     monkeypatch.setattr(cli, "create_voice_session", broken)
     code, _, err = run_cli(monkeypatch, capsys, tmp_path, [], "--voice")
     assert code == 1
-    assert err.strip() == "Could not start voice mode: audio driver crashed"
+    log_file = tmp_path / "data" / "neon.log"
+    assert err.strip() == f"Could not start voice mode: audio driver crashed Details are saved in {log_file}."
+    assert "RuntimeError: audio driver crashed" in log_file.read_text(encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="audio driver crashed"):
         run_cli(monkeypatch, capsys, tmp_path, [], "--voice", "--debug")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -98,7 +99,7 @@ def test_first_run_downloads_the_model_and_says_so(fw: FakeFasterWhisper) -> Non
     fw.cached = False
     notes: list[str] = []
     FasterWhisperSTT("base.en").load(notify=notes.append)
-    assert notes == ["Downloading the speech model base.en (about 145 MB). This happens only once..."]
+    assert notes == ["Downloading the speech model (first time only, about 145 MB)..."]
     assert [local for _, local, _ in fw.downloads] == [True, False]
 
 
@@ -106,7 +107,63 @@ def test_download_message_without_a_known_size(fw: FakeFasterWhisper) -> None:
     fw.cached = False
     notes: list[str] = []
     FasterWhisperSTT("Systran/faster-whisper-small").load(notify=notes.append)
-    assert notes == ["Downloading the speech model Systran/faster-whisper-small. This happens only once..."]
+    assert notes == ["Downloading the speech model (first time only)..."]
+
+
+def test_download_progress_is_reported(fw: FakeFasterWhisper, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window shows how far the 145 MB first download has got."""
+    monkeypatch.setattr(stt_module, "PROGRESS_SECONDS", 0.02)
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "other-model.bin").write_bytes(b"x" * 1000)  # already there: not counted
+    fw.cached = False
+    real_download = fw.download_model
+
+    def slow_download(name: str, local_files_only: bool = False, cache_dir: str | None = None) -> str:
+        if not local_files_only:
+            blobs = models / "models--Systran--faster-whisper-base.en" / "blobs"
+            blobs.mkdir(parents=True)
+            for part in range(5):
+                (blobs / f"part{part}.incomplete").write_bytes(b"y" * 4000)
+                time.sleep(0.03)
+        return real_download(name, local_files_only, cache_dir)
+
+    monkeypatch.setattr(fw, "download_model", slow_download)
+    seen: list[tuple[int, float]] = []
+    stt = FasterWhisperSTT("base.en", models_dir=models)
+    stt.on_progress = lambda done, seconds: seen.append((done, seconds))
+    stt.load()
+    assert stt.loaded
+    assert seen, "no progress was reported"
+    assert all(0 <= done <= 20000 for done, _ in seen)
+    assert seen[-1][0] >= 8000
+    assert [seconds for _, seconds in seen] == sorted(seconds for _, seconds in seen)
+
+
+def test_an_incomplete_model_is_downloaded_again(fw: FakeFasterWhisper, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first download cut short leaves files behind that do not load: fetch the rest."""
+    real_model = fw.WhisperModel
+    failures = [RuntimeError("Unable to open file 'model.bin' in model '/cache/base.en'")]
+
+    def model(path: str, device: str = "auto", compute_type: str = "default") -> FakeWhisperModel:
+        if failures:
+            raise failures.pop()
+        return real_model(path, device, compute_type)
+
+    monkeypatch.setattr(fw, "WhisperModel", model)
+    notes: list[str] = []
+    stt = FasterWhisperSTT("base.en")
+    stt.load(notify=notes.append)
+    assert stt.loaded
+    assert notes == [stt_module.DOWNLOADING_AGAIN]
+    assert [local for _, local, _ in fw.downloads] == [True, False]
+
+
+def test_an_incomplete_model_offline_keeps_the_first_error(fw: FakeFasterWhisper) -> None:
+    fw.model_error = RuntimeError("Unable to open file 'model.bin'")
+    fw.download_error = ConnectionError("offline")
+    with pytest.raises(VoiceError, match="Could not load the speech model base.en .Unable to open file 'model.bin'"):
+        FasterWhisperSTT("base.en").load()
 
 
 def test_download_failure_explains_the_internet_is_needed_once(fw: FakeFasterWhisper) -> None:

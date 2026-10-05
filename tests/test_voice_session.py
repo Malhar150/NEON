@@ -10,7 +10,14 @@ from neon.voice import VoiceSession
 from neon.voice.audio import ListenSettings
 from neon.voice.errors import VoiceError
 from neon.voice.mock import FakeMicrophone, MockSTT, MockTTS, Take, Transcript, noise, silence, tone
-from neon.voice.session import HEARD_PREFIX, LISTENING, NO_WORDS, NOTHING_HEARD, SILENT_MICROPHONE
+from neon.voice.session import (
+    HEARD_PREFIX,
+    LISTENING,
+    NO_WORDS,
+    NOTHING_HEARD,
+    SILENT_MICROPHONE,
+    STOPPED_EARLY,
+)
 from neon.voice.stt import SpeechToText
 from neon.voice.tts import SilentSpeech, TextToSpeech
 
@@ -40,20 +47,66 @@ def test_hears_a_request() -> None:
     assert 2.5 * 32000 <= pcm_bytes <= 2.8 * 32000  # preroll + speech + one second of silence
 
 
-def test_nothing_heard() -> None:
+def test_only_background_noise_says_how_loud_it_was() -> None:
     voice = session([noise(8.0)])
     written: list[str] = []
     assert voice.listen(written.append) is None
-    assert written == [LISTENING, NOTHING_HEARD]
+    assert len(written) == 2
+    assert written[1].startswith("  I didn't hear you speak: the loudest sound was 0.00")
+    assert "and speech needs about 0.0" in written[1]
+    assert "turn up its volume in Windows Settings > System > Sound > Input" in written[1]
+    assert written[1].endswith(" Neon listened to: fake microphone.")
     assert voice.stt.calls == []  # type: ignore[attr-defined]
+
+
+def test_near_silence_points_to_the_privacy_settings() -> None:
+    """Windows privacy settings that block desktop apps leave only a whisper of noise."""
+    voice = session([noise(8.0, level=0.0002)])
+    written: list[str] = []
+    assert voice.listen(written.append) is None
+    assert written[-1] == f"{NOTHING_HEARD} Neon listened to: fake microphone."
+    assert NOTHING_HEARD == (
+        "  I didn't hear anything. Open Windows Settings > Privacy & security > Microphone, turn on "
+        "'Let desktop apps access your microphone', and check the right mic is your default input."
+    )
 
 
 def test_silent_microphone_points_to_the_privacy_settings() -> None:
     voice = session([silence(8.0)])
     written: list[str] = []
     assert voice.listen(written.append) is None
-    assert written[-1] == SILENT_MICROPHONE
+    assert written[-1] == f"{SILENT_MICROPHONE} Neon listened to: fake microphone."
     assert "Let desktop apps access your microphone" in SILENT_MICROPHONE
+
+
+def test_the_other_microphones_are_listed() -> None:
+    microphone = FakeMicrophone([noise(8.0, level=0.0002)], others="2: Headset Microphone (Jabra Evol")
+    voice = VoiceSession(microphone, MockSTT(), MockTTS())
+    written: list[str] = []
+    voice.listen(written.append)
+    assert written[-1].endswith(
+        " Neon listened to: fake microphone. Other microphones: 2: Headset Microphone (Jabra Evol. "
+        "To use one, set NEON_MIC_DEVICE in .env to its number."
+    )
+
+
+def test_stopping_straight_away_is_not_a_problem() -> None:
+    voice = session([noise(0.4)])
+    written: list[str] = []
+    assert voice.listen(written.append) is None
+    assert written[-1] == STOPPED_EARLY
+
+
+def test_the_threshold_is_reported_while_listening() -> None:
+    seen: list[float] = []
+    voice = VoiceSession(
+        FakeMicrophone([noise(0.5, level=0.0004) + tone(1.0, level=0.004) + noise(2.0, level=0.0004)]),
+        MockSTT(["quiet but heard"]),
+        MockTTS(),
+        on_threshold=seen.append,
+    )
+    assert voice.listen(lambda line: None) == "quiet but heard"
+    assert seen == [pytest.approx(0.0015)]
 
 
 def test_no_words_recognized() -> None:
