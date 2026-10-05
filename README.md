@@ -3,11 +3,12 @@
 NEON is a personal assistant that runs on your own computer, powered by a
 local language model through [Ollama](https://ollama.com).
 
-You chat with Neon in the terminal, by typing or by voice. For each message the model
-either replies directly or calls a *skill* (a tool) and then answers using the result. In
-voice mode you press Enter and speak; Neon writes down what it heard, answers, prints the
-reply and reads it aloud. Speech recognition and the voice both run offline on your
-computer. A GUI and OS automation come in later versions.
+You chat with Neon in the terminal or in its own window, by typing or by voice. For each
+message the model either replies directly or calls a *skill* (a tool) and then answers using
+the result. In voice mode you press Enter and speak; Neon writes down what it heard, answers,
+prints the reply and reads it aloud. Speech recognition and the voice both run offline on your
+computer. The window (`python cli.py --gui`) has a glowing orb that shows at a glance whether
+Neon is idle, listening, thinking or speaking. OS automation comes in a later version.
 
 Built-in skills:
 
@@ -25,6 +26,15 @@ Built-in skills:
 flowchart LR
     user([You]) -- "types a message" --> cli["cli.py<br/>terminal chat"]
     user -- "presses Enter and speaks" --> mic
+    user -- "types, or presses Ctrl+Space and speaks" --> window
+    subgraph gui ["neon.gui: the window (--gui)"]
+        window["NeonWindow<br/>tkinter: orb, status line, chat, mic button"] -- "clicks and keys" --> assistant["Assistant<br/>idle, listening, thinking, speaking"]
+        assistant -. "what to show" .-> window
+        assistant -- "slow work" --> workers[["background workers<br/>the window never waits"]]
+    end
+    workers -- "push-to-talk" --> listen
+    workers -- "message" --> agent
+    workers -- "reply" --> tts
     subgraph voice ["neon.voice: voice mode (--voice)"]
         mic["Microphone<br/>sounddevice"] -- "audio blocks" --> listen["listen()<br/>stops after 1 s of silence or 15 s"]
         listen -- "recording" --> stt{{"SpeechToText"}}
@@ -86,11 +96,18 @@ sequenceDiagram
   with faster-whisper, `tts.py` speaks with the built-in Windows voice, `session.py` runs one
   push-to-talk turn, and `check.py` is `--voice-check`. `mock.py` has `MockSTT`, `MockTTS`
   and `FakeMicrophone` for the tests.
-- **`cli.py`**: the terminal chat (text and voice).
+- **`neon/gui/`**: the window. `window.py` draws it with tkinter (Python's own GUI toolkit);
+  everything else is plain Python that is tested without a screen: `assistant.py` holds the
+  chat, the orb's state, the status line and the mic button, and runs the model, speech
+  recognition and speaking on background threads (`worker.py`) so the window never freezes;
+  `states.py` is the idle/listening/thinking/speaking state machine, `orb.py` works out what
+  the orb looks like in every frame, and `recording.py` lets a second press of the mic button
+  end a recording early.
+- **`cli.py`**: the terminal chat (text and voice), and `--gui` opens the window.
 
 ```text
 NEON/
-├── cli.py                 terminal chat
+├── cli.py                 terminal chat; --gui opens the window
 ├── neon/
 │   ├── config.py          .env loading
 │   ├── storage.py         atomic JSON files
@@ -98,7 +115,8 @@ NEON/
 │   ├── llm/               provider interface, Ollama, mock, lenient JSON parsing
 │   ├── memory/            conversation history
 │   ├── skills/            registry + built-in skills
-│   └── voice/             microphone, silence detection, speech-to-text, speech output
+│   ├── voice/             microphone, silence detection, speech-to-text, speech output
+│   └── gui/               the window: orb, chat, push-to-talk
 ├── tests/                 pytest suite (no Ollama, network, microphone or speaker needed)
 ├── .env.example           copy to .env
 └── pyproject.toml
@@ -170,7 +188,7 @@ python cli.py --provider mock
 ```
 
 ```text
-NEON v0.2.0 (text mode)
+NEON v0.3.0 (text mode)
 Model: mock (rule-based) | Data folder: C:\Users\you\NEON\data
 Using the offline mock provider: replies are simple rule-based answers.
 Type /help for commands, /exit to quit.
@@ -191,8 +209,9 @@ Goodbye.
 | `/exit`  | Quits (so do `/quit`, Ctrl+C and Ctrl+D / Ctrl+Z)    |
 
 Command-line options: `--provider ollama|mock`, `--model NAME`, `--voice` (talk to Neon, see
-[Voice](#voice)), `--voice-check` (test the microphone and speakers), `--env-file PATH`,
-`--debug` (show debug logs and tracebacks) and `--version`.
+[Voice](#voice)), `--voice-check` (test the microphone and speakers), `--gui` (open the window,
+see [Window](#window)), `--env-file PATH`, `--debug` (show debug logs and tracebacks) and
+`--version`.
 
 ## Voice
 
@@ -346,6 +365,84 @@ sequenceDiagram
     T-->>U: the reply, read aloud
 ```
 
+## Window
+
+`python cli.py --gui` opens Neon in its own dark window. At the top a glowing orb shows what
+Neon is doing, with a short status line under it; below that is the conversation, and at the
+bottom a message box and a microphone button.
+
+| The orb                             | What it means                                          |
+| ----------------------------------- | ------------------------------------------------------ |
+| Cyan, breathing slowly              | Ready for you                                          |
+| Green, with ripples flowing out     | Listening; it swells as you speak                      |
+| Violet, with arcs circling round it | Thinking (or working out what you said)                |
+| Amber, pulsing                      | Reading the reply aloud                                |
+
+| Key or click             | What it does                                                                |
+| ------------------------ | --------------------------------------------------------------------------- |
+| **Enter**                | Sends what you typed                                                        |
+| **Ctrl+Space**           | Starts listening; press it again when you are done (or just pause)          |
+| Mic button               | The same as Ctrl+Space                                                      |
+| Right-click a message    | Copy it                                                                     |
+
+`/help`, `/reset` and `/exit` work in the message box as in the terminal. Replies are read
+aloud with the built-in Windows voice (set `NEON_TTS=off` in `.env` to only show them). The
+model, speech recognition and speaking all run in the background, so the window never
+freezes, and problems (Ollama not running, no microphone, a missing package) appear as a
+short line in the chat and the status line, never as an error window.
+
+Typing works with the normal install. To talk to Neon, install the voice packages as well
+(step 4 below); until then the mic button is greyed out, and resting the mouse on it (or
+clicking it) shows the exact install command.
+
+### Set up the window on Windows
+
+Open PowerShell the normal way: Start menu, type `PowerShell`, press Enter. Do **not** choose
+"Run as administrator". If you have not set Neon up yet, do [Setup](#setup) first. Then run
+these lines one at a time:
+
+1. Go to the NEON folder:
+
+   ```powershell
+   cd $HOME\NEON
+   ```
+
+2. Get the latest code:
+
+   ```powershell
+   git pull
+   ```
+
+3. Install the window's extra. The window is built with tkinter, which comes with Python, so
+   this adds no new packages:
+
+   ```powershell
+   .venv\Scripts\python.exe -m pip install -e ".[gui]"
+   ```
+
+4. To talk to Neon, install the voice packages too (about 85 MB, see [Voice](#voice)), and
+   check the microphone:
+
+   ```powershell
+   .venv\Scripts\python.exe -m pip install -e ".[voice]"
+   ```
+
+   ```powershell
+   .venv\Scripts\python.exe cli.py --voice-check
+   ```
+
+5. Open the window:
+
+   ```powershell
+   .venv\Scripts\python.exe cli.py --gui
+   ```
+
+   No Ollama yet? `.venv\Scripts\python.exe cli.py --gui --provider mock` works too.
+
+Calling `.venv\Scripts\python.exe` directly uses Neon's virtual environment without turning
+it on, so PowerShell's script policy does not matter. Keep the PowerShell window open while
+you use Neon; closing Neon's window (or pressing Ctrl+C in PowerShell) quits.
+
 ## Configuration
 
 Settings come from `.env` (copy `.env.example`). Real environment variables override
@@ -390,6 +487,12 @@ Voice is tested with generated audio (tones, silence and noise played through a
 needed: silence detection, the 15-second limit, the push-to-talk loop end to end, the
 voice check, and every error message. A few speech-to-text tests need `numpy`, so they are
 skipped unless the voice extra is installed.
+
+The window's logic (the orb's states and animation, the background workers, the chat, the
+status line and the mic button, and every error) is tested without a screen. A few smoke
+tests also open the real window: on Windows and macOS on your desktop for a moment, and on
+Linux on a private virtual display when `Xvfb` is installed (`sudo apt install xvfb`). They
+are skipped, with the reason, when tkinter or a display is missing.
 
 ## Adding a new skill
 
@@ -478,6 +581,18 @@ Voice:
 - **You hear no reply**: check the volume and the output device, or pick another voice with
   `NEON_TTS_VOICE`. Set `NEON_TTS=off` to only print replies.
 
+Window:
+
+- **"The window needs tkinter"**: tkinter was left out when Python was installed. Run the
+  Python installer again, choose **Modify**, tick **tcl/tk and IDLE**, and finish.
+- **The mic button is grey with a line through it**: voice input is off. Rest the mouse on
+  the button to see why; usually the voice packages are missing (step 4 of
+  [Set up the window on Windows](#set-up-the-window-on-windows)).
+- **The window shows "Can't reach Ollama" in red**: start Ollama, or try
+  `.venv\Scripts\python.exe cli.py --gui --provider mock`.
+- **Something looks wrong**: run `.venv\Scripts\python.exe cli.py --gui --debug` and look at
+  the PowerShell window for details.
+
 ## Your data
 
 Notes live in `data/notes.json` and the conversation history in `data/history.json`
@@ -488,4 +603,4 @@ has been turned into text. If a file is ever damaged, Neon moves it aside as
 
 ## Roadmap
 
-A wake word, a GUI, OS automation, and a real web-search provider.
+A wake word, a global hotkey for the window, OS automation, and a real web-search provider.
