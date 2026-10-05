@@ -18,7 +18,7 @@ Built-in skills:
 | `calculator`   | Safe arithmetic (parsed with `ast`, never `eval()`)                  |
 | `add_note`     | Saves a note to `data/notes.json`                                    |
 | `list_notes`   | Lists your saved notes                                               |
-| `web_search`   | Stub for now: replies that web search is not connected yet           |
+| `web_search`   | Not set up yet: says so plainly, and never pretends to have searched |
 
 ## How it works
 
@@ -26,7 +26,7 @@ Built-in skills:
 flowchart LR
     user([You]) -- "types a message" --> cli["cli.py<br/>terminal chat"]
     user -- "presses Enter and speaks" --> mic
-    user -- "types, or presses Ctrl+Space and speaks" --> window
+    user -- "types, or presses F2 and speaks" --> window
     subgraph gui ["neon.gui: the window (--gui)"]
         window["NeonWindow<br/>tkinter: orb, status line, chat, mic button"] -- "clicks and keys" --> assistant["Assistant<br/>idle, listening, thinking, speaking"]
         assistant -. "what to show" .-> window
@@ -79,7 +79,10 @@ sequenceDiagram
   the model, runs any skills the model asks for, feeds the results back, and repeats
   until the model answers in text. A max-steps guard (`NEON_MAX_STEPS`) stops runaway
   tool loops. Unknown skills and bad arguments are reported back to the model as errors
-  so it can correct itself; they never crash Neon.
+  so it can correct itself; they never crash Neon. Neon never claims an action it did not
+  do: if the model's reply says something was opened, closed, launched or turned up, but
+  no skill that changes things (`@skill(action=True)`) succeeded in that turn, the reply is
+  replaced with an honest one ("Sorry, I can't do that yet, ..." or the skill's error).
 - **`neon/llm/`**: the `LLMProvider` interface plus two providers. `OllamaProvider` uses
   `/api/chat` with native tool calling. If a model writes its tool call as JSON in plain
   text instead, Neon parses that leniently, and if a model does not support tools at all,
@@ -381,8 +384,8 @@ bottom a message box and a microphone button.
 | Key or click             | What it does                                                                |
 | ------------------------ | --------------------------------------------------------------------------- |
 | **Enter**                | Sends what you typed                                                        |
-| **Ctrl+Space**           | Starts listening; press it again when you are done (or just pause)          |
-| Mic button               | The same as Ctrl+Space                                                      |
+| **F2** or **Ctrl+Space** | Starts listening; press it again when you are done (or just pause)          |
+| Mic button               | The same as F2; if voice input cannot start, it says why in the chat        |
 | Right-click a message    | Copy it                                                                     |
 
 `/help`, `/reset` and `/exit` work in the message box as in the terminal. Replies are read
@@ -390,6 +393,17 @@ aloud with the built-in Windows voice (set `NEON_TTS=off` in `.env` to only show
 model, speech recognition and speaking all run in the background, so the window never
 freezes, and problems (Ollama not running, no microphone, a missing package) appear as a
 short line in the chat and the status line, never as an error window.
+
+While Neon listens, a thin **level meter** under the status line shows how loud your
+microphone is. The small mark on it is the level that counts as speech: when the bar passes
+the mark and turns green, Neon hears you. Neon measures the background noise each time it
+starts listening and sets the mark just above it, so a quiet laptop microphone works too.
+If Neon hears nothing, a red message says why and what to do (for example, Windows blocking
+the microphone), names the microphone it listened to, and lists the others.
+
+The first time voice input starts, the speech model is downloaded (about 145 MB); the status
+line shows how far it has got, and you can type in the meantime. Ctrl+Space is used by some
+Windows keyboards to switch the input language, which is why F2 works too.
 
 Typing works with the normal install. To talk to Neon, install the voice packages as well
 (step 4 below); until then the mic button is greyed out, and resting the mouse on it (or
@@ -467,7 +481,7 @@ Voice settings (all optional):
 | `NEON_MIC_DEVICE`         | (blank)   | Microphone number or part of its name; blank means the default    |
 | `NEON_SILENCE_SECONDS`    | `1.0`     | Pause that ends a spoken request (0.3 to 5 seconds)               |
 | `NEON_MAX_LISTEN_SECONDS` | `15`      | Longest spoken request (3 to 120 seconds)                         |
-| `NEON_SPEECH_THRESHOLD`   | `0.01`    | Microphone level that counts as speech (`--voice-check` suggests one) |
+| `NEON_SPEECH_THRESHOLD`   | `0.01`    | The most a sound must be to count as speech; Neon asks for less in a quiet room |
 | `NEON_TTS`                | `auto`    | `auto` reads replies aloud, `off` only prints them                |
 | `NEON_TTS_VOICE`          | (blank)   | Part of a voice name, for example `Zira`; blank means the default |
 | `NEON_TTS_RATE`           | `0`       | Speaking speed from -10 (slow) to 10 (fast)                       |
@@ -571,8 +585,12 @@ Voice:
   <https://aka.ms/vs/17/release/vc_redist.x64.exe>, then open a new PowerShell window.
 - **Neon hears nothing, or the microphone sends only silence**: open Windows Settings >
   Privacy & security > Microphone and turn on "Microphone access" and "Let desktop apps
-  access your microphone". Check that the microphone is not muted, then run
+  access your microphone". Check that the microphone is not muted and that the right one is
+  the default input (Windows Settings > System > Sound > Input), then run
   `python cli.py --voice-check`.
+- **Neon listens to the wrong microphone**: the message after a failed attempt names the
+  microphone Neon used and lists the others with their numbers. Put the right number in
+  `.env`, for example `NEON_MIC_DEVICE=2`, and restart Neon.
 - **Neon keeps listening after you stop talking**: background noise is louder than
   `NEON_SPEECH_THRESHOLD`. Run `python cli.py --voice-check` and use the value it suggests.
 - **Neon cuts you off mid-sentence**: raise `NEON_SILENCE_SECONDS` (for example to `1.5`).
@@ -585,18 +603,26 @@ Window:
 
 - **"The window needs tkinter"**: tkinter was left out when Python was installed. Run the
   Python installer again, choose **Modify**, tick **tcl/tk and IDLE**, and finish.
-- **The mic button is grey with a line through it**: voice input is off. Rest the mouse on
-  the button to see why; usually the voice packages are missing (step 4 of
-  [Set up the window on Windows](#set-up-the-window-on-windows)).
+- **The mic button is grey with a line through it**: voice input is off. Click it (or press
+  F2): the chat says why in red, with the fix. Usually the voice packages are missing (step 4
+  of [Set up the window on Windows](#set-up-the-window-on-windows)).
+- **Ctrl+Space does nothing**: your keyboard may use it to switch the input language. Press
+  **F2** or click the mic button instead.
+- **The level meter never reaches the mark while you talk**: speak closer to the microphone
+  or turn up its volume in Windows Settings > System > Sound > Input. If the bar does not
+  move at all, Windows is blocking the microphone (see "Neon hears nothing" above).
 - **The window shows "Can't reach Ollama" in red**: start Ollama, or try
   `.venv\Scripts\python.exe cli.py --gui --provider mock`.
-- **Something looks wrong**: run `.venv\Scripts\python.exe cli.py --gui --debug` and look at
-  the PowerShell window for details.
+- **Something looks wrong**: every problem is written, with all its details, to
+  `data\neon.log` in the NEON folder. Send that file along when you report a problem. For
+  even more detail, run `.venv\Scripts\python.exe cli.py --gui --debug`.
 
 ## Your data
 
 Notes live in `data/notes.json` and the conversation history in `data/history.json`
-(both ignored by git). Downloaded speech models are kept in `data/models`; delete that
+(both ignored by git). `data/neon.log` records problems in full (tracebacks, the microphone in
+use and its sound levels) so you can send it in; it never holds recordings, and it is kept
+under about 2 MB. Downloaded speech models are kept in `data/models`; delete that
 folder to free the space. Recordings are never saved: audio stays in memory only until it
 has been turned into text. If a file is ever damaged, Neon moves it aside as
 `<name>.corrupt-<timestamp>` and starts fresh instead of failing.
