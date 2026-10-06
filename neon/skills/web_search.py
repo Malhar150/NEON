@@ -1,15 +1,17 @@
-"""Skill: web search (a stub until a real search provider is connected)."""
+"""Skill: web search (not set up yet: it always says so, and never returns results)."""
 
 from __future__ import annotations
 
 from neon.skills.registry import SkillError, skill
 
+NOT_SET_UP = "Web search isn't set up yet, so I couldn't search{about}, and nothing else was done."
+
 
 @skill(
     name="web_search",
     description=(
-        "Search the web for current information (stub: not connected yet, so it "
-        "returns a 'not connected' notice instead of results)."
+        "Search the web. Not set up yet: it only reports that web search is unavailable. "
+        "Use it only when the user asks to search the web, never to open apps or do anything else."
     ),
     parameters={
         "type": "object",
@@ -20,10 +22,5 @@ from neon.skills.registry import SkillError, skill
     },
 )
 def web_search(query: str) -> str:
-    query = query.strip()
-    if not query:
-        raise SkillError("the search query is empty")
-    return (
-        f'Web search is not connected yet, so I could not search for "{query}". '
-        "No results are available; a real search provider will be added in a later version."
-    )
+    query = " ".join(query.split())
+    raise SkillError(NOT_SET_UP.format(about=f' for "{query}"' if query else ""))

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from neon.config import DEFAULT_MAX_STEPS
+from neon.core.honesty import claims_action, honest_reply
 from neon.core.prompts import DEFAULT_SYSTEM_PROMPT
 from neon.llm.base import LLMError, LLMProvider, Message
 from neon.memory.history import ConversationMemory
@@ -35,6 +36,8 @@ class TurnResult:
     skill_calls: list[SkillCallRecord] = field(default_factory=list)
     steps: int = 0
     ok: bool = True
+    #: The model claimed an action no skill had done, so its reply was replaced.
+    corrected: bool = False
 
 
 class Agent:
@@ -44,6 +47,10 @@ class Agent:
     skill schemas. If it asks for skills, they are run and their results are
     sent back; this repeats until the model replies with text, or until
     ``max_steps`` model calls have been made.
+
+    A reply that claims an action ("File Explorer has been opened.") when no
+    action skill succeeded in that turn is replaced with an honest one, so
+    Neon never says it did something it did not do.
     """
 
     def __init__(
@@ -84,9 +91,13 @@ class Agent:
                 response = self.provider.chat(self._context(turn_start), tools)
                 if not response.tool_calls:
                     reply = (response.content or "").strip() or EMPTY_REPLY
+                    corrected = self._made_up_action(reply, calls)
+                    if corrected:
+                        log.info("Replaced a reply that claimed an action no skill did: %r", reply)
+                        reply = honest_reply(self._failed_actions(calls))
                     self.memory.add({"role": "assistant", "content": reply})
                     self._save()
-                    return TurnResult(reply=reply, skill_calls=calls, steps=steps)
+                    return TurnResult(reply=reply, skill_calls=calls, steps=steps, corrected=corrected)
 
                 self.memory.add(
                     {
@@ -117,6 +128,19 @@ class Agent:
         self.memory.add({"role": "assistant", "content": reply})
         self._save()
         return TurnResult(reply=reply, skill_calls=calls, steps=steps, ok=False)
+
+    def _made_up_action(self, reply: str, calls: list[SkillCallRecord]) -> bool:
+        """True when ``reply`` claims an action but no action skill succeeded in this turn."""
+        if any(call.result.ok and self._is_action(call.name) for call in calls):
+            return False
+        return claims_action(reply)
+
+    def _failed_actions(self, calls: list[SkillCallRecord]) -> list[str]:
+        return [call.result.output for call in calls if not call.result.ok and self._is_action(call.name)]
+
+    def _is_action(self, name: object) -> bool:
+        found = self.skills.get(name.strip()) if isinstance(name, str) else None
+        return found is not None and found.action
 
     def reset(self) -> None:
         """Forget the conversation history (notes and other skill data are kept)."""

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neon-assistant"
-version = "0.1.0"
-description = "NEON: a Jarvis-style personal assistant (text-only core)"
+version = "0.3.0"
+description = "NEON: a Jarvis-style personal assistant (text, voice and a window)"
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27",
@@ -13,6 +13,23 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Voice mode (python cli.py --voice). Every package here, and everything it
+# pulls in, has prebuilt wheels for Windows on Python 3.11 to 3.14, so nothing
+# needs to be compiled.
+voice = [
+    "faster-whisper>=1.2",
+    "sounddevice>=0.5",
+    "numpy>=2.3.2",
+    # Compiled dependencies of faster-whisper, pinned to their first releases with
+    # Windows wheels for Python 3.14 so pip never tries to build one from source.
+    "ctranslate2>=4.6.1",
+    "onnxruntime>=1.24.1",
+    "av>=15.1",
+]
+# The window (python cli.py --gui). It is built with tkinter, which comes with
+# Python, so this extra needs no packages; it is here so that the install
+# command for the window stays the same if it ever needs one.
+gui = []
 dev = [
     "pytest>=8",
 ]
