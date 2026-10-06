@@ -30,3 +30,10 @@ jobs:
       - name: Window tests, --capture=sys (5 runs)
         run: |
           foreach ($i in 1..5) { python -m pytest -q -ra -p no:cacheprovider --capture=sys tests/test_gui_window.py tests/test_gui_cli.py 2>&1 | Select-String -Pattern "SKIPPED|passed|failed" }
+      - name: Window tests, standard handles pinned (10 runs)
+        run: |
+          $env:PYTHONPATH = ".github"
+          foreach ($i in 1..10) { python -m pytest -q -ra -p no:cacheprovider -p pin_plugin tests/test_gui_window.py tests/test_gui_cli.py 2>&1 | Select-String -Pattern "SKIPPED|passed|failed" }
+      - name: Window tests, default capture again (10 runs)
+        run: |
+          foreach ($i in 1..10) { python -m pytest -q -ra -p no:cacheprovider tests/test_gui_window.py tests/test_gui_cli.py 2>&1 | Select-String -Pattern "SKIPPED|passed|failed" }
