@@ -23,7 +23,7 @@ from neon.core import build_agent  # noqa: E402
 from neon.gui import app, theme, wording  # noqa: E402
 from neon.gui.assistant import MIC_LISTENING, MIC_OFF, MIC_READY, Assistant  # noqa: E402
 from neon.gui.states import IDLE, LISTENING, SPEAKING, THINKING  # noqa: E402
-from neon.gui.window import NeonWindow, orb_icon, pick_font_family  # noqa: E402
+from neon.gui.window import NeonWindow, OrbView, orb_icon, pick_font_family  # noqa: E402
 from neon.llm import LLMConnectionError, LLMProvider, MockProvider  # noqa: E402
 from neon.llm.base import LLMResponse, Message, ToolSchema  # noqa: E402
 from neon.pc.mock import FakeWindows  # noqa: E402
@@ -453,6 +453,35 @@ def test_the_orb_follows_the_state(make_window: Callable[..., NeonWindow]) -> No
     assert any(canvas.itemcget(item, "state") == "normal" for item in window.orb_view.arcs)
     release.set()
     pump(window, until=idle(window))
+
+
+def test_the_orb_draws_before_the_window_is_laid_out(make_window: Callable[..., NeonWindow]) -> None:
+    """On Windows the first frames can come before Tk has given the orb's canvas a size."""
+    window = make_window()
+    view = OrbView(window.root, window.dp(200))  # never placed in the window, so 1x1 pixels
+    canvas = view.canvas
+    assert canvas.winfo_width() < 4
+    view.draw(window.orb.frame(time.monotonic()))
+    x0, y0, x1, y1 = (float(value) for value in canvas.coords(view.discs[0]))
+    assert 0 < (x0 + x1) / 2 < canvas.winfo_reqwidth()  # centred on the size it asked for
+    assert 0 < (y0 + y1) / 2 < canvas.winfo_reqheight()
+    assert window.errors == []
+
+
+def test_the_message_box_has_the_focus_when_the_window_opens(make_window: Callable[..., NeonWindow]) -> None:
+    """Windows may open Neon behind the terminal; Neon takes the focus so typing reaches it."""
+    window = make_window()
+    pump(window, until=lambda: window.root.focus_get() is window.prompt.entry)
+    window.prompt.text_var.set("calculate 2*21")
+    window.prompt.entry.event_generate("<Return>")  # no click on the window first
+    pump(window, until=lambda: "2*21 = 42" in window.chat.item_texts())
+    # Only when it opens: later the focus stays where the user put it.
+    window.chat.canvas.focus_force()
+    pump(window, until=lambda: window.root.focus_get() is window.chat.canvas)
+    window._take_focus_on_open(SimpleNamespace(widget=window.root))  # type: ignore[arg-type]
+    pump(window, 0.05)
+    assert window.root.focus_get() is window.chat.canvas
+    assert window.errors == []
 
 
 def test_listening_shows_on_the_mic_button(make_window: Callable[..., NeonWindow]) -> None:
