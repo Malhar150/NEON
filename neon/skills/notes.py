@@ -59,6 +59,7 @@ def save_notes(path: Path, notes: list[dict[str, Any]]) -> None:
         },
         "required": ["text"],
     },
+    action=True,
 )
 def add_note(text: str, context: SkillContext) -> str:
     text = text.strip()

@@ -17,6 +17,7 @@ import cli
 from neon.config import Settings
 from neon.core import build_agent
 from neon.llm import MockProvider, OllamaProvider
+from neon.pc.mock import FakeWindows
 from tests.conftest import ROOT
 
 
@@ -56,14 +57,15 @@ def test_scripted_session(
         ],
     )
     assert code == 0
-    assert "NEON v0.1.0 (text mode)" in out
+    assert "NEON v0.4.0 (text mode)" in out
     assert "Model: mock (rule-based)" in out
     assert "Neon> It is Sunday, 4 October 2026, 18:30 local time" in out
     assert '  [skill] calculator {"expression": "(2 + 3) * 4"}' in out
     assert "Neon> (2 + 3) * 4 = 20" in out
     assert "Neon> Saved note #1: buy milk" in out
     assert "1. buy milk (added " in out
-    assert "Neon> Web search is not connected yet" in out
+    assert '  [skill] web_search {"query": "python news"}  (failed)' in out
+    assert "Neon> Sorry, that didn't work: Web search isn't set up yet" in out
     assert "Conversation history cleared. Your notes are kept." in out
     assert out.rstrip().endswith("Goodbye.")
     assert "never read" not in out
@@ -130,7 +132,7 @@ def test_startup_failure_is_reported(
     def explode(settings: Settings) -> None:
         raise OSError("disk on fire")
 
-    monkeypatch.setattr(cli, "build_agent", lambda settings, provider=None: explode(settings))
+    monkeypatch.setattr(cli, "build_agent", lambda settings, provider=None, **kwargs: explode(settings))
     code, _, err = run_cli(monkeypatch, capsys, tmp_path, ["hi"])
     assert code == 1
     assert "Could not start Neon: disk on fire" in err
@@ -201,11 +203,43 @@ def test_ctrl_c_during_a_reply_is_survivable(tmp_path: Path) -> None:
     assert "Neon> back again" in written
 
 
+def test_pc_commands_run_at_once_even_with_the_mock_provider(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, fake_pc: FakeWindows
+) -> None:
+    code, out, err = run_cli(
+        monkeypatch,
+        capsys,
+        tmp_path,
+        ["open notepad", "volume up", "play lofi beats on youtube", "open downloads", "/exit"],
+    )
+    assert code == 0, err
+    assert '  [skill] open_app {"name": "notepad"}' in out
+    assert "Neon> Opened Notepad." in out
+    assert "Neon> Turned the volume up by about 10%." in out
+    assert 'Neon> Opened YouTube results for "lofi beats" in your browser.' in out
+    assert "Neon> Opened Downloads." in out
+    assert fake_pc.started == [
+        "notepad.exe",
+        "https://www.youtube.com/results?search_query=lofi+beats",
+        "shell:Downloads",
+    ]
+
+
+def test_pc_commands_say_plainly_that_they_need_windows(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, out, err = run_cli(monkeypatch, capsys, tmp_path, ["open file explorer", "/exit"])
+    assert code == 0, err
+    assert '  [skill] open_app {"name": "file explorer"}  (failed)' in out
+    assert "Neon> PC control only works on Windows, so nothing was done." in out
+    assert "has been opened" not in out
+
+
 def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as info:
         cli.main(["--version"])
     assert info.value.code == 0
-    assert "NEON 0.1.0" in capsys.readouterr().out
+    assert "NEON 0.4.0" in capsys.readouterr().out
 
 
 def test_cli_as_a_subprocess(tmp_path: Path) -> None:
@@ -232,3 +266,24 @@ def test_cli_as_a_subprocess(tmp_path: Path) -> None:
     assert "Conversation history cleared." in completed.stdout
     assert "Goodbye." in completed.stdout
     assert "Traceback" not in completed.stdout + completed.stderr
+    assert completed.stderr == ""  # the log goes to the file, not the terminal
+    saved = (tmp_path / "data" / "neon.log").read_text(encoding="utf-8")
+    assert "NEON 0.4.0 started" in saved and "Mode: text | provider mock" in saved
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="on Windows this would really open Notepad")
+def test_pc_commands_as_a_subprocess(tmp_path: Path) -> None:
+    """``python cli.py --provider mock`` answers PC commands at once, and honestly, off Windows."""
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / "cli.py"), "--provider", "mock", "--env-file", str(tmp_path / "missing.env")],
+        input="open file explorer\nvolume up\n/exit\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "NEON_DATA_DIR": str(tmp_path / "data"), "PYTHONIOENCODING": "utf-8"},
+        cwd=tmp_path,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.count("Neon> PC control only works on Windows, so nothing was done.") == 2
+    assert completed.stderr == ""

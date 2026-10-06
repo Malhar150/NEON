@@ -21,7 +21,24 @@ from neon.skills import (
 )
 from neon.skills.registry import MAX_OUTPUT_CHARS, describe_parameters
 
-BUILTIN_SKILLS = ["add_note", "calculator", "get_datetime", "list_notes", "web_search"]
+BUILTIN_SKILLS = [
+    "add_note",
+    "battery_status",
+    "brightness",
+    "calculator",
+    "close_app",
+    "get_datetime",
+    "list_notes",
+    "media_control",
+    "open_app",
+    "open_folder",
+    "open_website",
+    "power",
+    "search_in_browser",
+    "take_screenshot",
+    "volume",
+    "web_search",
+]
 
 
 def make_registry(*funcs: Any) -> SkillRegistry:
@@ -447,3 +464,16 @@ def test_describe_parameters() -> None:
         )
         == "a (string, required), b (integer or null, optional), c (any, optional)"
     )
+
+
+def test_action_flag() -> None:
+    @skill(description="Change something.", action=True)
+    def change() -> str:
+        return "changed"
+
+    @skill(description="Read something.")
+    def read() -> str:
+        return "read"
+
+    assert change.__neon_skill__.action  # type: ignore[attr-defined]
+    assert not read.__neon_skill__.action  # type: ignore[attr-defined]

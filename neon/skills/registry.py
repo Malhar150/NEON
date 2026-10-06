@@ -44,6 +44,19 @@ class SkillContext:
 
     data_dir: Path = field(default_factory=lambda: Path("data"))
     settings: Any = None
+    #: Asks the user a yes/no question and returns True only for a clear yes. The
+    #: terminal chat and the window set it; without it, nothing that needs a yes is done.
+    ask: Callable[[str], bool] | None = None
+
+    def confirm(self, question: str) -> bool | None:
+        """Ask the user ``question``: True for yes, False for no, None when there is no way to ask."""
+        if self.ask is None:
+            return None
+        try:
+            return self.ask(question) is True
+        except Exception:  # noqa: BLE001 - a broken question counts as "no"
+            log.warning("Could not ask the user %r", question, exc_info=True)
+            return False
 
 
 @dataclass(frozen=True)
@@ -63,6 +76,9 @@ class Skill:
     parameters: dict[str, Any]
     func: Callable[..., Any]
     wants_context: bool = False
+    #: True for skills that change something (open an app, save a note, ...). Neon
+    #: only lets a reply claim that something was done when such a skill succeeded.
+    action: bool = False
 
     def to_tool_schema(self) -> dict[str, Any]:
         """The OpenAI/Ollama-style tool definition passed to the model."""
@@ -81,6 +97,7 @@ def skill(
     *,
     description: str | None = None,
     parameters: dict[str, Any] | None = None,
+    action: bool = False,
 ) -> Any:
     """Mark a function as a Neon skill.
 
@@ -101,6 +118,9 @@ def skill(
     ``name`` defaults to the function name and ``description`` to its docstring.
     ``parameters`` is a JSON schema for the arguments (no arguments if omitted).
     Add a ``context`` parameter to receive the :class:`SkillContext`.
+    Set ``action=True`` for a skill that changes something (it opens an app,
+    saves a file, turns the volume up, ...): Neon only lets a reply say that
+    something was done when an action skill succeeded in that turn.
     The function returns a string (or any JSON-serializable value) for the
     model, and raises :class:`SkillError` to report a problem.
     """
@@ -110,7 +130,7 @@ def skill(
         return func
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        setattr(func, SKILL_ATTR, _build_skill(func, name, description, parameters))
+        setattr(func, SKILL_ATTR, _build_skill(func, name, description, parameters, action))
         return func
 
     return decorator
@@ -121,6 +141,7 @@ def _build_skill(
     name: str | None,
     description: str | None,
     parameters: dict[str, Any] | None,
+    action: bool = False,
 ) -> Skill:
     if not callable(func):
         raise SkillDefinitionError(f"@skill must decorate a function, not {func!r}")
@@ -172,6 +193,7 @@ def _build_skill(
         parameters=schema,
         func=func,
         wants_context=CONTEXT_PARAM in params,
+        action=bool(action),
     )
 
 

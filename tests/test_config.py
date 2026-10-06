@@ -9,10 +9,24 @@ from neon.config import (
     DEFAULT_OLLAMA_HOST,
     ConfigError,
     Settings,
+    VoiceSettings,
     load_settings,
     normalize_ollama_host,
 )
 from tests.conftest import ROOT
+
+
+VOICE_KEYS = (
+    "NEON_STT_MODEL",
+    "NEON_STT_LANGUAGE",
+    "NEON_MIC_DEVICE",
+    "NEON_SILENCE_SECONDS",
+    "NEON_MAX_LISTEN_SECONDS",
+    "NEON_SPEECH_THRESHOLD",
+    "NEON_TTS",
+    "NEON_TTS_VOICE",
+    "NEON_TTS_RATE",
+)
 
 
 def write_env(tmp_path: Path, text: str) -> Path:
@@ -30,6 +44,8 @@ def test_defaults_when_env_file_is_missing(tmp_path: Path) -> None:
     assert settings.history_file == tmp_path.resolve() / "data" / "history.json"
     assert settings.max_steps == 6
     assert settings.request_timeout == 120.0
+    assert settings.voice == VoiceSettings()
+    assert settings.models_dir == tmp_path.resolve() / "data" / "models"
 
 
 def test_reads_values_from_env_file(tmp_path: Path) -> None:
@@ -158,6 +174,9 @@ def test_env_example_is_valid_and_complete() -> None:
     text = example.read_text(encoding="utf-8")
     for key in ("NEON_PROVIDER", "NEON_MODEL", "OLLAMA_HOST", "OLLAMA_TIMEOUT", "NEON_DATA_DIR", "NEON_MAX_STEPS"):
         assert f"{key}=" in text
+    assert settings.voice == VoiceSettings()
+    for key in VOICE_KEYS:
+        assert f"\n{key}=" in text
 
 
 def test_gitignore_keeps_secrets_and_data_out_of_git() -> None:
@@ -165,3 +184,138 @@ def test_gitignore_keeps_secrets_and_data_out_of_git() -> None:
     assert ".env" in lines
     assert "!.env.example" in lines
     assert "data/" in lines
+
+
+# -- voice settings ---------------------------------------------------------------
+
+
+def test_voice_defaults() -> None:
+    voice = load_settings(None, environ={}).voice
+    assert voice == VoiceSettings(
+        stt_model="base.en",
+        stt_language="en",
+        mic_device=None,
+        silence_seconds=1.0,
+        max_listen_seconds=15.0,
+        speech_threshold=0.01,
+        tts="auto",
+        tts_voice="",
+        tts_rate=0,
+    )
+
+
+def test_reads_voice_values_from_env_file(tmp_path: Path) -> None:
+    env = write_env(
+        tmp_path,
+        "NEON_STT_MODEL=small\n"
+        "NEON_STT_LANGUAGE=HI\n"
+        "NEON_MIC_DEVICE=Headset\n"
+        "NEON_SILENCE_SECONDS=1.5\n"
+        "NEON_MAX_LISTEN_SECONDS=20\n"
+        "NEON_SPEECH_THRESHOLD=0.02\n"
+        "NEON_TTS=on\n"
+        "NEON_TTS_VOICE=Zira\n"
+        "NEON_TTS_RATE=-2\n",
+    )
+    assert load_settings(env, environ={}).voice == VoiceSettings(
+        stt_model="small",
+        stt_language="hi",
+        mic_device="Headset",
+        silence_seconds=1.5,
+        max_listen_seconds=20.0,
+        speech_threshold=0.02,
+        tts="auto",
+        tts_voice="Zira",
+        tts_rate=-2,
+    )
+
+
+def test_blank_voice_values_fall_back_to_defaults(tmp_path: Path) -> None:
+    env = write_env(tmp_path, "".join(f"{key}=\n" for key in VOICE_KEYS))
+    assert load_settings(env, environ={}).voice == VoiceSettings()
+
+
+def test_voice_environment_overrides_env_file(tmp_path: Path) -> None:
+    env = write_env(tmp_path, "NEON_STT_MODEL=tiny.en\nNEON_TTS=off\n")
+    voice = load_settings(env, environ={"NEON_STT_MODEL": "small.en"}).voice
+    assert (voice.stt_model, voice.tts) == ("small.en", "off")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("tiny.en", "tiny.en"),
+        ("Small.EN", "small.en"),
+        ("turbo", "turbo"),
+        ("distil-large-v3", "distil-large-v3"),
+        ("Systran/faster-whisper-small.en", "Systran/faster-whisper-small.en"),
+        (r"C:\Users\malhar\models\whisper", r"C:\Users\malhar\models\whisper"),
+    ],
+)
+def test_speech_models(raw: str, expected: str) -> None:
+    assert load_settings(None, environ={"NEON_STT_MODEL": raw}).voice.stt_model == expected
+
+
+def test_unknown_speech_model() -> None:
+    with pytest.raises(ConfigError, match=r"NEON_STT_MODEL must be one of: tiny.en, tiny, base.en.*'huge'"):
+        load_settings(None, environ={"NEON_STT_MODEL": "huge"})
+
+
+@pytest.mark.parametrize("language", ["en", "hi", "yue", "auto", "AUTO"])
+def test_speech_languages(language: str) -> None:
+    environ = {"NEON_STT_MODEL": "small", "NEON_STT_LANGUAGE": language}
+    assert load_settings(None, environ=environ).voice.stt_language == language.lower()
+
+
+@pytest.mark.parametrize("language", ["english", "e", "en-US", "12"])
+def test_invalid_speech_language(language: str) -> None:
+    with pytest.raises(ConfigError, match="NEON_STT_LANGUAGE must be a language code"):
+        load_settings(None, environ={"NEON_STT_MODEL": "small", "NEON_STT_LANGUAGE": language})
+
+
+@pytest.mark.parametrize(("model", "suggestion"), [("base.en", "base"), ("distil-small.en", "small")])
+def test_english_only_model_with_another_language(model: str, suggestion: str) -> None:
+    with pytest.raises(ConfigError) as info:
+        load_settings(None, environ={"NEON_STT_MODEL": model, "NEON_STT_LANGUAGE": "hi"})
+    message = str(info.value)
+    assert f"NEON_STT_MODEL={model} only understands English" in message
+    assert message.endswith(f"such as {suggestion}")
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("2", 2), ("0", 0), (" 12 ", 12), ("Jabra", "Jabra"), ("-1", "-1")])
+def test_microphone_device(raw: str, expected: int | str) -> None:
+    assert load_settings(None, environ={"NEON_MIC_DEVICE": raw}).voice.mic_device == expected
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("NEON_SILENCE_SECONDS", "soon", "NEON_SILENCE_SECONDS must be a number"),
+        ("NEON_SILENCE_SECONDS", "0.1", "NEON_SILENCE_SECONDS must be between 0.3 and 5"),
+        ("NEON_SILENCE_SECONDS", "nan", "NEON_SILENCE_SECONDS must be between"),
+        ("NEON_MAX_LISTEN_SECONDS", "2", "NEON_MAX_LISTEN_SECONDS must be between 3 and 120"),
+        ("NEON_MAX_LISTEN_SECONDS", "inf", "NEON_MAX_LISTEN_SECONDS must be between"),
+        ("NEON_SPEECH_THRESHOLD", "0", "NEON_SPEECH_THRESHOLD must be between 0.0001 and 0.5"),
+        ("NEON_SPEECH_THRESHOLD", "1", "NEON_SPEECH_THRESHOLD must be between"),
+        ("NEON_TTS", "loud", "NEON_TTS must be one of: auto, off"),
+        ("NEON_TTS_RATE", "11", "NEON_TTS_RATE must be between -10 and 10"),
+        ("NEON_TTS_RATE", "1.5", "NEON_TTS_RATE must be a whole number"),
+    ],
+)
+def test_invalid_voice_values(key: str, value: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_settings(None, environ={key: value})
+
+
+def test_silence_must_be_shorter_than_the_limit() -> None:
+    environ = {"NEON_SILENCE_SECONDS": "4", "NEON_MAX_LISTEN_SECONDS": "4"}
+    with pytest.raises(ConfigError, match=r"NEON_SILENCE_SECONDS \(4\) must be shorter than NEON_MAX_LISTEN_SECONDS \(4\)"):
+        load_settings(None, environ=environ)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("auto", "auto"), ("ON", "auto"), ("yes", "auto"), ("1", "auto"), ("off", "off"), ("No", "off"), ("false", "off"), ("0", "off")],
+)
+def test_speech_output_switch(raw: str, expected: str) -> None:
+    assert load_settings(None, environ={"NEON_TTS": raw}).voice.tts == expected

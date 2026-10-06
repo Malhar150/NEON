@@ -11,6 +11,7 @@ import pytest
 from neon.config import Settings
 from neon.core import DEFAULT_SYSTEM_PROMPT, Agent, build_agent
 from neon.core.agent import EMPTY_REPLY
+from neon.core.router import route
 from neon.llm import LLMConnectionError, LLMResponse, MockProvider, ToolCall
 from neon.memory import ConversationMemory
 from neon.skills import SkillRegistry
@@ -221,7 +222,7 @@ def test_rule_based_mock_end_to_end(registry: SkillRegistry, memory: Conversatio
     assert agent.chat("calculate 2 + 3 * 4").reply == "2 + 3 * 4 = 14"
     assert agent.chat("add note buy milk").reply == "Saved note #1: buy milk"
     assert "1. buy milk" in agent.chat("list my notes").reply
-    assert "not connected yet" in agent.chat("search for neon lights").reply
+    assert "Web search isn't set up yet" in agent.chat("search for neon lights").reply
     assert agent.chat("calculate 1/0").reply == "Sorry, that didn't work: division by zero"
 
 
@@ -233,7 +234,10 @@ def test_build_agent_wires_everything(tmp_path: Path) -> None:
     assert agent.memory.path == tmp_path / "store" / "history.json"
     assert agent.skills.context.data_dir == tmp_path / "store"
     assert agent.skills.context.settings is settings
-    assert agent.skills.names() == ["add_note", "calculator", "get_datetime", "list_notes", "web_search"]
+    assert {"add_note", "calculator", "get_datetime", "list_notes", "web_search", "open_app", "volume"} <= set(
+        agent.skills.names()
+    )
+    assert agent.router is route
 
     agent.chat("add note wired")
     assert (tmp_path / "store" / "notes.json").exists()
