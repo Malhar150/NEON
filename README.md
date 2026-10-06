@@ -407,7 +407,8 @@ sequenceDiagram
 
 `python cli.py --gui` opens Neon in its own dark window. At the top a glowing orb shows what
 Neon is doing, with a short status line under it; below that is the conversation, and at the
-bottom a message box and a microphone button.
+bottom a message box and a microphone button. The message box has the cursor as soon as the
+window opens, so you can start typing straight away.
 
 | The orb                             | What it means                                          |
 | ----------------------------------- | ------------------------------------------------------ |

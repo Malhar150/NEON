@@ -59,6 +59,8 @@ def make_window(tmp_path: Path) -> Iterator[Callable[..., NeonWindow]]:
         try:
             root = tk.Tk(className="neon")
         except tk.TclError as exc:
+            if sys.platform in ("win32", "darwin"):  # there is always a desktop: this is a real failure
+                pytest.fail(f"the window did not open: {exc}")
             pytest.skip(f"cannot open a window here: {exc}")
         window = NeonWindow(root, assistant, subtitle=agent.provider.describe())
         assistant.start()
