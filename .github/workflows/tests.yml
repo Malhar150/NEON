@@ -22,12 +22,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python .github/probe_tk.py version
-      - run: python .github/probe_tk.py opens
-      - run: python .github/probe_tk.py loop
-      - run: python .github/probe_tk.py threads
-      - run: python .github/probe_tk.py fresh
-      - name: The window tests, five times
-        run: |
-          python -m pip install -e ".[voice,dev]" -q
-          foreach ($i in 1..5) { python -m pytest -q -ra -p no:cacheprovider tests/test_gui_window.py tests/test_gui_cli.py 2>&1 | Select-String -Pattern "SKIPPED|passed|failed|cannot open" }
+      - run: python -m pip install -e ".[voice,dev]" -q
+      - run: python .github/probe_tk.py live
+      - run: python .github/probe_tk.py neon
+      - run: python .github/probe_tk.py neon-freed
+      - run: python .github/probe_tk.py neon
+      - run: python .github/probe_tk.py neon-freed

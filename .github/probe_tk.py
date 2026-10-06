@@ -87,3 +87,57 @@ elif mode == "opens":
     return "0 of 5000 opens failed ($path)"
     """
     print("[opens in one interpreter]", r.eval(script), flush=True)
+
+if mode == "live":
+    # Destroyed windows whose interpreters stay alive (as when a callback keeps the root referenced).
+    kept = []
+    loop(150, "destroyed but never freed", between=None) if False else None
+    fails = []
+    for i in range(150):
+        try:
+            root = tk.Tk(className="neon")
+        except tk.TclError as exc:
+            fails.append((i, first_line(exc)))
+            continue
+        tk.Entry(root).pack()
+        root.update()
+        root.destroy()
+        kept.append(root)
+    print(f"[destroyed but never freed] 150 interpreters, {len(fails)} failed", flush=True)
+    for entry in fails:
+        print("   ", entry, flush=True)
+elif mode in ("neon", "neon-freed"):
+    import gc
+    import tempfile
+    from pathlib import Path
+    sys.path.insert(0, os.getcwd())
+    from neon.config import Settings
+    from neon.core import build_agent
+    from neon.gui.assistant import Assistant
+    from neon.gui.window import NeonWindow
+    from neon.llm import MockProvider
+    from neon.voice.mock import MockTTS
+
+    data = Path(tempfile.mkdtemp())
+    fails = []
+    for i in range(60):
+        agent = build_agent(Settings(provider="mock", data_dir=data), provider=MockProvider(), voice=True)
+        assistant = Assistant(agent, tts=MockTTS())
+        try:
+            root = tk.Tk(className="neon")
+        except tk.TclError as exc:
+            fails.append((i, first_line(exc)))
+            continue
+        window = NeonWindow(root, assistant)
+        assistant.start()
+        end = time.monotonic() + 0.1
+        while time.monotonic() < end:
+            root.update()
+            time.sleep(0.005)
+        window.close()
+        if mode == "neon-freed":
+            del window, root, assistant, agent
+            gc.collect()
+    print(f"[{mode}] 60 Neon windows, {len(fails)} failed", flush=True)
+    for entry in fails:
+        print("   ", entry, flush=True)
