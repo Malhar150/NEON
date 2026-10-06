@@ -75,6 +75,7 @@ class NeonWindow:
         self._shown_epoch = assistant.epoch
         self._shown_count = 0
         self._last_status: tuple[str, str, str] | None = None
+        self._focused_on_open = False
 
         root.title("NEON")
         root.configure(bg=theme.BACKGROUND)
@@ -173,9 +174,23 @@ class NeonWindow:
         self.root.bind("<Control-space>", lambda event: self._toggle_mic())
         # F2 as well: some Windows keyboards use Ctrl+Space to switch the input language.
         self.root.bind("<F2>", lambda event: self._toggle_mic())
+        # Typing goes to the message box from the moment the window appears.
+        self.root.bind("<Map>", self._take_focus_on_open, add="+")
         self.root.bind_all("<MouseWheel>", self.chat.on_mouse_wheel, add="+")
         self.root.bind_all("<Button-4>", self.chat.on_mouse_wheel, add="+")
         self.root.bind_all("<Button-5>", self.chat.on_mouse_wheel, add="+")
+
+    def _take_focus_on_open(self, event: tk.Event) -> None:
+        """Give the message box the keyboard focus the first time the window appears.
+
+        Windows does not always make a new window the active one: it can open behind
+        the terminal that started it. Until it is active, Enter and F2 reach nothing
+        and typing goes to the terminal, so Neon asks for the focus once, itself.
+        """
+        if event.widget is not self.root or self._focused_on_open:
+            return  # the <Map> of a widget inside the window, or not the first time
+        self._focused_on_open = True
+        self.prompt.entry.focus_force()
 
     def _resized(self, event: tk.Event) -> None:
         if event.widget is self.root:
@@ -338,8 +353,10 @@ class OrbView:
         width = canvas.winfo_width()
         height = canvas.winfo_height()
         if width < 4 or height < 4:
-            width = int(canvas.cget("width") or 0) or 400
-            height = int(canvas.cget("height") or 0) or 220
+            # Not laid out yet (on Windows the first frames can come before that): use the
+            # size it asked for, in pixels. cget("width") is Tk's own default, "10c" (10 cm).
+            width = max(4, canvas.winfo_reqwidth())
+            height = max(4, canvas.winfo_reqheight())
         cx, cy = width / 2, height / 2
         size = max(10.0, min(width, height) / 2 - 4)  # radius 1.0 in pixels
         drawing = render(frame, self.background, glow_steps=self.GLOW_STEPS, core_steps=self.CORE_STEPS)
