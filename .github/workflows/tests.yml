@@ -1,52 +1,33 @@
-# Runs the tests on Windows and Linux, on the oldest and newest supported Python.
-# On Windows it also installs the voice extra (as Malhar does) and runs a smoke
-# test on the real PC that only looks: it opens, closes and changes nothing.
+# Temporary probe (this branch is deleted afterwards): Tk start-up failures on Windows.
 name: Tests
 
 on:
   push:
-  workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  test:
-    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+  probe:
+    name: probe ${{ matrix.os }}, Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest]
         python: ["3.11", "3.14"]
-
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-
-      - name: Install Neon (Windows, with the voice extra)
-        if: runner.os == 'Windows'
-        run: python -m pip install -e ".[voice,dev]"
-
-      - name: Install Neon (Linux)
-        if: runner.os == 'Linux'
-        run: python -m pip install -e ".[dev]"
-
-      - name: Install a virtual display for the window tests (Linux)
-        if: runner.os == 'Linux'
-        run: command -v Xvfb || (sudo apt-get update && sudo apt-get install -y xvfb)
-
-      - name: Run the tests
-        run: python -m pytest -ra --ignore=tests/test_windows_smoke.py
-
-      - name: Smoke test on the real Windows PC (looks only, launches nothing)
-        if: runner.os == 'Windows'
-        run: python -m pytest -v -ra tests/test_windows_smoke.py
+      - run: python .github/probe_tk.py version
+      - run: python .github/probe_tk.py opens
+      - run: python .github/probe_tk.py loop
+      - run: python .github/probe_tk.py threads
+      - run: python .github/probe_tk.py fresh
+      - name: The window tests, five times
+        run: |
+          python -m pip install -e ".[voice,dev]" -q
+          foreach ($i in 1..5) { python -m pytest -q -ra -p no:cacheprovider tests/test_gui_window.py tests/test_gui_cli.py 2>&1 | Select-String -Pattern "SKIPPED|passed|failed|cannot open" }
