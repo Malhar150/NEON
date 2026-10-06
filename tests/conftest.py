@@ -9,7 +9,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import IO, Iterator
 
 import pytest
 
@@ -74,7 +74,12 @@ def gui_display() -> Iterator[str]:
     except ImportError:
         pytest.skip("tkinter is not installed in this Python, so the window cannot be tested")
     if sys.platform in ("win32", "darwin"):
-        yield "desktop"
+        held = steady_tcl_standard_handles() if sys.platform == "win32" else []
+        try:
+            yield "desktop"
+        finally:
+            for handle in held:
+                handle.close()
         return
     xvfb = shutil.which("Xvfb")
     if xvfb is None:
@@ -121,3 +126,45 @@ def gui_display() -> Iterator[str]:
             process.wait(10)
         except subprocess.TimeoutExpired:  # pragma: no cover
             process.kill()
+
+
+# Windows' GetStdHandle/SetStdHandle numbers for standard input, output and error.
+STANDARD_HANDLES = (0xFFFFFFF6, 0xFFFFFFF5, 0xFFFFFFF4)
+
+
+def steady_tcl_standard_handles() -> list[IO[bytes]]:
+    """Give Tcl standard handles that stay open for the whole test run (Windows).
+
+    Tcl 8.6 (in Python 3.11 on Windows) wraps the process's standard handles in
+    its stdin, stdout and stderr channels once per thread, the first time an
+    interpreter needs them, and keeps them until the thread ends. pytest's
+    output capture replaces those handles at every test phase and closes the
+    old ones, and Windows soon gives a closed handle's number to the next file
+    that is opened, often one of Tk's own script files. Tcl then takes that file
+    for its old stdout and will not read it, so a later window fails to open
+    with "couldn't read file ...: no such file or directory".
+
+    So the first interpreter is made while the standard handles point at the NUL
+    device, through handles that stay open until the tests end. Neon itself opens
+    one window per process and never swaps its standard handles, so the app does
+    not need this. Returns the files to close at the end.
+    """
+    import ctypes
+    import msvcrt
+    import tkinter
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetStdHandle.restype = ctypes.c_void_p
+    kernel32.GetStdHandle.argtypes = [ctypes.c_uint32]
+    kernel32.SetStdHandle.restype = ctypes.c_int
+    kernel32.SetStdHandle.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    held = [open(os.devnull, "rb"), open(os.devnull, "wb"), open(os.devnull, "wb")]
+    previous = [kernel32.GetStdHandle(kind) for kind in STANDARD_HANDLES]
+    try:
+        for kind, handle in zip(STANDARD_HANDLES, held):
+            kernel32.SetStdHandle(kind, msvcrt.get_osfhandle(handle.fileno()))
+        tkinter.Tcl().eval("chan names")  # makes this thread's standard channels, on those handles
+    finally:
+        for kind, handle in zip(STANDARD_HANDLES, previous):
+            kernel32.SetStdHandle(kind, handle)
+    return held
