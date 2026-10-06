@@ -141,3 +141,29 @@ elif mode in ("neon", "neon-freed"):
     print(f"[{mode}] 60 Neon windows, {len(fails)} failed", flush=True)
     for entry in fails:
         print("   ", entry, flush=True)
+
+if mode == "collide":
+    # The suspected mechanism: Tcl's standard channels keep the handle values they saw first;
+    # once that handle is closed, Windows hands the same value to Tcl's next file, and Tcl
+    # mistakes the file for its old standard channel.
+    import tempfile
+    tmp = tempfile.TemporaryFile()
+    saved = os.dup(1)
+    sys.stdout.flush()
+    os.dup2(tmp.fileno(), 1)  # like pytest's output capture
+    interp = tk.Tcl()
+    interp.eval("chan names")  # creates this thread's standard channels, on the current handles
+    os.dup2(saved, 1)  # like the end of a test phase: that handle is closed
+    os.close(1)  # and nothing holds the value now
+    script = """
+    set fails 0
+    set path [file join [info library] init.tcl]
+    for {set i 0} {$i < 200} {incr i} {
+        if {[catch {set f [open $path]; close $f} msg]} { incr fails; set last $msg }
+    }
+    if {$fails} { return "$fails of 200 opens failed: $last" }
+    return "0 of 200 opens failed"
+    """
+    result = interp.eval(script)
+    os.dup2(saved, 1)
+    print("[collide]", result, flush=True)

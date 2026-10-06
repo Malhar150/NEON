@@ -23,8 +23,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[voice,dev]" -q
-      - run: python .github/probe_tk.py live
-      - run: python .github/probe_tk.py neon
-      - run: python .github/probe_tk.py neon-freed
-      - run: python .github/probe_tk.py neon
-      - run: python .github/probe_tk.py neon-freed
+      - run: python .github/probe_tk.py collide
+      - name: Window tests, default capture (5 runs)
+        run: |
+          foreach ($i in 1..5) { python -m pytest -q -ra -p no:cacheprovider tests/test_gui_window.py tests/test_gui_cli.py 2>&1 | Select-String -Pattern "SKIPPED|passed|failed" }
+      - name: Window tests, --capture=sys (5 runs)
+        run: |
+          foreach ($i in 1..5) { python -m pytest -q -ra -p no:cacheprovider --capture=sys tests/test_gui_window.py tests/test_gui_cli.py 2>&1 | Select-String -Pattern "SKIPPED|passed|failed" }
