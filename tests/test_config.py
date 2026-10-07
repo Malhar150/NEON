@@ -172,11 +172,41 @@ def test_env_example_is_valid_and_complete() -> None:
     settings = load_settings(example, environ={})
     assert settings.provider == "ollama"
     text = example.read_text(encoding="utf-8")
-    for key in ("NEON_PROVIDER", "NEON_MODEL", "OLLAMA_HOST", "OLLAMA_TIMEOUT", "NEON_DATA_DIR", "NEON_MAX_STEPS"):
+    for key in ("NEON_PROVIDER", "NEON_MODEL", "OLLAMA_HOST", "OLLAMA_TIMEOUT", "NEON_DATA_DIR", "NEON_MAX_STEPS",
+                "NEON_CITY"):  # fmt: skip
         assert f"{key}=" in text
+    assert settings.model == "qwen3:4b"
+    assert "ollama pull qwen3:4b" in text
+    assert settings.city == ""
     assert settings.voice == VoiceSettings()
     for key in VOICE_KEYS:
         assert f"\n{key}=" in text
+
+
+def test_the_default_model_is_qwen3() -> None:
+    assert DEFAULT_MODEL == "qwen3:4b"
+    assert load_settings(None, environ={}).model == "qwen3:4b"
+    assert load_settings(None, environ={"NEON_MODEL": "llama3.2"}).model == "llama3.2"  # still allowed
+
+
+@pytest.mark.parametrize("model", ["gpt-oss:120b-cloud", "qwen3-coder:480b-cloud", "deepseek-v3.1:671b-cloud", "kimi:cloud"])
+def test_online_models_are_refused(model: str) -> None:
+    with pytest.raises(ConfigError) as info:
+        load_settings(None, environ={"NEON_MODEL": model})
+    assert str(info.value) == (
+        f"NEON_MODEL={model} is an online model that runs on Ollama's servers, not on your computer. "
+        "Neon only uses free models on your own computer: set NEON_MODEL=qwen3:4b (or llama3.2)"
+    )
+
+
+@pytest.mark.parametrize("model", ["qwen3:4b", "llama3.2", "mistral-nemo:12b", "cloudy-model:7b", "my-cloud-helper"])
+def test_local_models_are_fine(model: str) -> None:
+    assert load_settings(None, environ={"NEON_MODEL": model}).model == model
+
+
+def test_home_city() -> None:
+    assert load_settings(None, environ={"NEON_CITY": "  Navi   Mumbai "}).city == "Navi Mumbai"
+    assert load_settings(None, environ={"NEON_CITY": ""}).city == ""
 
 
 def test_gitignore_keeps_secrets_and_data_out_of_git() -> None:

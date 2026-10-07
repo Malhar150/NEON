@@ -5,18 +5,20 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
-from neon.config import DEFAULT_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_TIMEOUT
+from neon.config import DEFAULT_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_TIMEOUT, FALLBACK_MODEL
 from neon.llm.base import (
     LLMConnectionError,
     LLMError,
     LLMProvider,
     LLMResponse,
     Message,
+    Notice,
     ToolCall,
     ToolSchema,
 )
@@ -38,6 +40,30 @@ class _ToolsNotSupported(Exception):
     """The selected model does not accept the ``tools`` field."""
 
 
+class _ThinkNotSupported(Exception):
+    """This Ollama (or this model) does not accept the ``think`` field."""
+
+
+@dataclass(frozen=True)
+class ModelCheck:
+    """Whether Ollama is running and has the model, in plain words."""
+
+    #: What is wrong, as one sentence (empty when all is well).
+    problem: str = ""
+    #: What to do about it.
+    fix: str = ""
+    #: The model Neon uses instead, when the configured one is missing but this one is there.
+    fallback: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return not self.problem
+
+    @property
+    def message(self) -> str:
+        return f"{self.problem} {self.fix}".strip()
+
+
 class OllamaProvider(LLMProvider):
     """Chat with a local Ollama model.
 
@@ -45,6 +71,10 @@ class OllamaProvider(LLMProvider):
     text instead, the text is parsed leniently. If the model does not support
     tools at all, the tools are described in the system prompt and the model's
     JSON answers are parsed the same way.
+
+    Thinking models such as qwen3 are asked not to think first (``think:
+    false``), which makes them much quicker, and any ``<think>`` text that
+    still comes back is removed, so it is never shown or read aloud.
     """
 
     name = "ollama"
@@ -58,10 +88,14 @@ class OllamaProvider(LLMProvider):
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.model = model
+        #: The model asked for in the settings (``model`` changes if Neon falls back to another).
+        self.configured_model = model
         self.host = host.rstrip("/")
         self.timeout = timeout
         # None: not known yet; False: the model rejected native tools.
         self._native_tools: bool | None = None
+        # Turned off if this Ollama rejects the "think" field.
+        self._send_think = True
         self._client = httpx.Client(
             base_url=self.host,
             timeout=httpx.Timeout(timeout, connect=_CONNECT_TIMEOUT),
@@ -90,15 +124,26 @@ class OllamaProvider(LLMProvider):
         return self._parse_response(data, tools)
 
     def health_check(self) -> list[str]:
+        check = self.check_model()
+        if check.ok:
+            return []
+        return [Notice(check.message) if check.fallback else check.message]
+
+    def check_model(self) -> ModelCheck:
+        """Ask Ollama which models are downloaded (``/api/tags``) and check that ours is there.
+
+        When it is missing but :data:`FALLBACK_MODEL` is there, Neon switches to
+        that one for this session and says how to download the missing model.
+        """
         try:
             response = self._client.get("/api/tags", timeout=_HEALTH_TIMEOUT)
         except httpx.HTTPError:
-            return [self._unreachable_message()]
+            return ModelCheck(self._unreachable_problem(), _UNREACHABLE_FIX)
         if response.status_code != 200:
-            return [
-                f"Ollama at {self.host} answered with HTTP {response.status_code}. "
-                "Check OLLAMA_HOST in your .env file."
-            ]
+            return ModelCheck(
+                f"Ollama at {self.host} answered with HTTP {response.status_code}.",
+                "Check OLLAMA_HOST in your .env file.",
+            )
         try:
             models = response.json().get("models") or []
             names = {
@@ -107,13 +152,24 @@ class OllamaProvider(LLMProvider):
                 if isinstance(entry, dict)
             }
         except (ValueError, AttributeError, TypeError):
-            return [f"Ollama at {self.host} sent an unexpected reply. Check OLLAMA_HOST."]
-        if not _model_available(self.model, names):
-            return [
-                f"The model '{self.model}' is not downloaded yet. "
-                f"Run: ollama pull {self.model}"
-            ]
-        return []
+            return ModelCheck(f"Ollama at {self.host} sent an unexpected reply.", "Check OLLAMA_HOST.")
+        if _model_available(self.model, names):
+            return ModelCheck()
+        missing = self.model
+        fallback = _installed_name(FALLBACK_MODEL, names) if missing != FALLBACK_MODEL else None
+        if fallback is not None:
+            log.info("Model %s is not downloaded; using %s instead", missing, fallback)
+            self.model = fallback
+            self._native_tools = None
+            return ModelCheck(
+                f"The model {missing} isn't downloaded yet, so Neon is using {fallback} for now.",
+                f"For smarter answers, run: ollama pull {missing}",
+                fallback=fallback,
+            )
+        return ModelCheck(
+            f"The model {missing} isn't downloaded yet, so Neon can't answer questions.",
+            f"To download it, run: ollama pull {missing}",
+        )
 
     def close(self) -> None:
         self._client.close()
@@ -126,6 +182,7 @@ class OllamaProvider(LLMProvider):
             "messages": [_clean_message(message) for message in messages],
             "tools": tools,
             "stream": False,
+            **self._think_option(),
         }
 
     def _text_payload(self, messages: list[Message], tools: list[ToolSchema]) -> dict[str, Any]:
@@ -164,11 +221,23 @@ class OllamaProvider(LLMProvider):
                 }
             else:
                 converted.insert(0, {"role": "system", "content": instructions})
-        return {"model": self.model, "messages": converted, "stream": False}
+        return {"model": self.model, "messages": converted, "stream": False, **self._think_option()}
+
+    def _think_option(self) -> dict[str, Any]:
+        """Ask thinking models (qwen3 and others) to answer straight away, which is much quicker."""
+        return {"think": False} if self._send_think else {}
 
     # -- HTTP ---------------------------------------------------------------
 
     def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self._post_chat_once(payload)
+        except _ThinkNotSupported as exc:
+            log.info("Ollama rejected the think option (%s); sending requests without it.", exc)
+            self._send_think = False
+            return self._post_chat_once({key: value for key, value in payload.items() if key != "think"})
+
+    def _post_chat_once(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             response = self._client.post("/api/chat", json=payload)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
@@ -186,10 +255,12 @@ class OllamaProvider(LLMProvider):
             lowered = detail.lower()
             if response.status_code == 400 and "does not support tools" in lowered:
                 raise _ToolsNotSupported(detail)
+            if response.status_code == 400 and "think" in lowered and "think" in payload:
+                raise _ThinkNotSupported(detail)
             if response.status_code == 404 and "model" in lowered and "not found" in lowered:
                 raise LLMError(
-                    f"The model '{self.model}' is not available in Ollama. "
-                    f"Download it with: ollama pull {self.model}"
+                    f"The model {self.model} isn't downloaded yet. "
+                    f"To download it, open PowerShell and run: ollama pull {self.model}"
                 )
             raise LLMError(f"Ollama returned an error (HTTP {response.status_code}): {detail}")
 
@@ -228,12 +299,17 @@ class OllamaProvider(LLMProvider):
             return parse_text_response(content, tool_names(tools))
         return LLMResponse(content=content)
 
+    def _unreachable_problem(self) -> str:
+        return f"Can't reach Ollama at {self.host}."
+
     def _unreachable_message(self) -> str:
-        return (
-            f"Can't reach Ollama at {self.host}. Make sure Ollama is installed and running "
-            "(open the Ollama app or run 'ollama serve'), or set NEON_PROVIDER=mock in .env "
-            "to try Neon without a model."
-        )
+        return f"{self._unreachable_problem()} {_UNREACHABLE_FIX}"
+
+
+_UNREACHABLE_FIX = (
+    "Make sure Ollama is installed and running (open the Ollama app or run 'ollama serve'), "
+    "or set NEON_PROVIDER=mock in .env to try Neon without a model."
+)
 
 
 def _clean_message(message: Message) -> dict[str, Any]:
@@ -278,6 +354,16 @@ def _model_available(model: str, installed: set[str]) -> bool:
     if model in installed:
         return True
     return ":" not in model and f"{model}:latest" in installed
+
+
+def _installed_name(model: str, installed: set[str]) -> str | None:
+    """The name ``model`` is downloaded under ("llama3.2", or a size such as "llama3.2:1b"), if any."""
+    if _model_available(model, installed):
+        return model
+    if ":" in model:
+        return None
+    sizes = sorted(name for name in installed if name.startswith(f"{model}:"))
+    return sizes[0] if sizes else None
 
 
 def _is_loopback(url: str) -> bool:

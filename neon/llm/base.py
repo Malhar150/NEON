@@ -52,6 +52,17 @@ class LLMConnectionError(LLMError):
     """The model backend could not be reached at all."""
 
 
+class Notice(str):
+    """A :meth:`LLMProvider.health_check` line that is a tip, not a problem: Neon works as it is.
+
+    It is still a ``str``; the terminal prints it as a note and the window shows it in
+    grey rather than red. For example: "qwen3:4b isn't downloaded yet, so Neon is
+    using llama3.2 for now."
+    """
+
+    __slots__ = ()
+
+
 class LLMProvider(ABC):
     """Base class for language-model backends."""
 
@@ -66,7 +77,10 @@ class LLMProvider(ABC):
         """
 
     def health_check(self) -> list[str]:
-        """Return human-readable warnings about the backend (empty when all is well)."""
+        """Return human-readable warnings about the backend (empty when all is well).
+
+        A :class:`Notice` in the list is a tip rather than a problem.
+        """
         return []
 
     def describe(self) -> str:

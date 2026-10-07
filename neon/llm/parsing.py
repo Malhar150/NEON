@@ -23,7 +23,9 @@ from typing import Any, Iterable
 
 from neon.llm.base import LLMResponse, ToolCall, ToolSchema
 
-_THINK_RE = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL | re.IGNORECASE)
+_THINK_RE = re.compile(r"<think\s*>.*?(?:</think\s*>|$)", re.DOTALL | re.IGNORECASE)
+# A closing tag with no opening one: everything before it was the model thinking.
+_THINK_END_RE = re.compile(r"^.*?</think\s*>", re.DOTALL | re.IGNORECASE)
 _TOOL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.DOTALL | re.IGNORECASE)
 _FENCED_RE = re.compile(r"^```[A-Za-z_]*\s*(.*?)\s*```$", re.DOTALL)
 
@@ -35,8 +37,14 @@ _MAX_EMBEDDED_SCAN = 20
 
 
 def strip_thinking(text: str) -> str:
-    """Remove ``<think>...</think>`` blocks that reasoning models may emit."""
-    return _THINK_RE.sub("", text or "")
+    """Remove the ``<think>...</think>`` text that thinking models (such as qwen3) may write.
+
+    It is the model talking to itself, so it is never shown or read aloud. A
+    block that is never closed runs to the end, and a lone ``</think>`` (its
+    opening tag lost) ends a block that started at the beginning.
+    """
+    cleaned = _THINK_RE.sub("", text or "")
+    return _THINK_END_RE.sub("", cleaned, count=1)
 
 
 def tool_names(tools: Iterable[ToolSchema] | None) -> set[str]:

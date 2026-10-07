@@ -174,6 +174,12 @@ def _capabilities(available: set[str]) -> str:
         examples.append("'list my notes'")
     if "web_search" in available:
         examples.append("'search for python news'")
+    if "get_weather" in available:
+        examples.append("'weather in Mumbai'")
+    if "set_reminder" in available:
+        examples.append("'remind me in 10 minutes to stretch'")
+    if "set_timer" in available:
+        examples.append("'set a timer for 5 minutes'")
     if "open_app" in available:
         examples.append("'open notepad'")
     if "volume" in available:

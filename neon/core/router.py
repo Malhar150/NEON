@@ -1,8 +1,10 @@
-"""The fast path: plain PC commands run at once, without asking the model.
+"""The fast path: plain commands run at once, without asking the model.
 
 :func:`route` recognizes a fixed set of phrasings ("open notepad", "volume
 up", "set volume to 40", "next song", "lock my laptop", "play lofi on
-youtube", ...) and returns the skill to run with its arguments. The agent runs
+youtube", "weather in Mumbai", "remind me in 20 minutes to drink water",
+"set a timer for 5 minutes", "search the web for ...") and returns the skill
+to run with its arguments. The agent runs
 it straight away, so these commands are instant and work the same with any
 model, even the offline mock provider. Anything else (questions, chat,
 anything unusual) gives None and goes to the model as usual, which can call
@@ -19,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from neon.pc.places import folder_key, looks_like_address, looks_like_path, site_key
+from neon.reminders.timeparse import TimeError, now, parse_clock, parse_duration, parse_when
 
 #: The most words an app, folder or site name may have ("open X").
 MAX_NAME_WORDS = 6
@@ -30,6 +33,9 @@ class Command:
 
     skill: str
     arguments: dict[str, Any] = field(default_factory=dict)
+    #: The model turns the skill's result into the answer (for web searches); the
+    #: result itself is the reply when there is no model or it fails.
+    explain: bool = False
 
 
 _FLAGS = re.IGNORECASE
@@ -104,6 +110,178 @@ def _google(match: re.Match[str]) -> Command:
     if match.group(0).lower().startswith("google") and site_key(f"google {query}"):
         return Command("open_website", {"site": f"google {query}"})  # "google maps" means the site
     return Command("search_in_browser", {"query": query, "site": "google"})
+
+
+# -- answers from the internet ----------------------------------------------------------------
+# After "search google/youtube for X" (which open the browser): these search without a browser,
+# and the model answers from the results.
+
+_WEB = r"(?:the\s+)?(?:web|internet|net)"
+
+
+@_rule(
+    rf"(?:search|look|check)\s+(?:on\s+)?{_WEB}\s+(?:for|about)\s+(?P<q>.+)",
+    r"(?:search|look|check)\s+online\s+(?:for|about)\s+(?P<q>.+)",
+    rf"(?:search|look\s+up|find|check)\s+(?:for\s+)?(?P<q>.+?)\s+(?:online|on\s+{_WEB})",
+    rf"look\s+(?P<q>.+?)\s+up\s+(?:online|on\s+{_WEB})",
+    r"(?:web|internet|online)\s+search\s+(?:for\s+)?(?P<q>.+)",
+    rf"search\s+{_WEB}\s+(?P<q>.+)",
+)
+def _web_search(match: re.Match[str]) -> Command | None:
+    query = match.group("q").strip().strip("\"'").strip()
+    return Command("web_search", {"query": query}, explain=True) if query else None
+
+
+_ASK = (
+    r"(?:(?:what(?:'s|s|\s+is|\s+will)|how(?:'s|\s+is|\s+will)|tell\s+me|check|get|give\s+me|show(?:\s+me)?)\s+)?"
+)
+_DAY = r"(?:today|tonight|now|right\s+now|tomorrow|this\s+(?:morning|afternoon|evening))"
+_WEATHER = r"(?:weather(?:\s+forecast|\s+report)?|forecast|temperature)"
+_PLACE = r"(?P<place>[^?]+?)"
+#: Words that make "<X> weather" something other than a place ("open weather", "I love rainy weather").
+_NOT_A_PLACE = frozenset(
+    {"what", "whats", "how", "hows", "the", "open", "close", "launch", "check", "get", "show", "tell", "search",
+     "google", "find", "look", "play", "good", "bad", "nice", "great", "lovely", "awful", "today", "tomorrow",
+     "my", "your", "our", "this", "that", "is", "it", "any", "i", "we", "you", "they", "love", "like", "hate",
+     "such", "so", "very", "really", "hot", "cold", "rainy", "sunny", "windy", "cloudy", "crazy"}
+)  # fmt: skip
+
+
+@_rule(
+    rf"{_ASK}(?:the\s+)?{_WEATHER}(?:\s+be)?(?:\s+like)?(?:\s+(?:for\s+)?(?P<d1>{_DAY}))?"
+    rf"(?:\s+(?:in|for|at)\s+{_PLACE})?(?:\s+(?:going\s+to\s+)?be)?(?:\s+like)?(?:\s+(?:for\s+)?(?P<d2>{_DAY}))?",
+    rf"{_ASK}(?:the\s+)?(?P<d1>today|tomorrow)(?:'s|s)\s+{_WEATHER}(?:\s+(?:in|for|at)\s+{_PLACE})?",
+    rf"(?:will|is|does)\s+it\s+(?:going\s+to\s+|gonna\s+)?(?:rain|snow|be\s+(?:hot|cold|sunny|rainy|windy|cloudy))"
+    rf"(?:\s+(?P<d1>{_DAY}))?(?:\s+(?:in|at)\s+{_PLACE})?(?:\s+(?P<d2>{_DAY}))?",
+    rf"{_PLACE}(?:'s)?\s+{_WEATHER}(?:\s+(?:for\s+)?(?P<d2>{_DAY}))?",
+)
+def _weather(match: re.Match[str]) -> Command | None:
+    groups = match.groupdict()
+    place = (groups.get("place") or "").strip().strip("\"'").strip()
+    if place:
+        words = place.lower().replace("'", "").split()
+        if len(words) > 5 or set(words) & _NOT_A_PLACE or _NOT_A_NAME.search(place) or re.search(r"\d", place):
+            return None
+    days = " ".join(filter(None, (groups.get("d1"), groups.get("d2")))).lower()
+    arguments: dict[str, Any] = {"day": "tomorrow" if "tomorrow" in days else "today"}
+    if place:
+        arguments["place"] = place
+    return Command("get_weather", arguments)
+
+
+# -- reminders, timers and alarms -------------------------------------------------------------
+
+_ITEMS = r"(?:reminders?|timers?|alarms?)"
+_CANCEL = r"(?:cancel|delete|remove|clear|stop|turn\s+off|switch\s+off|dismiss)"
+_THE = r"(?:(?:the|my|that|this)\s+)?"
+
+
+def _is_time(text: str) -> bool:
+    """True when ``text`` is a time ("in 20 minutes", "at 6pm"), even one that has passed."""
+    try:
+        parse_when(text, now())
+    except TimeError as exc:
+        return exc.understood
+    return True
+
+
+@_rule(r"remind\s+me\s+(?P<rest>.+)")
+def _remind(match: re.Match[str]) -> Command | None:
+    rest = match.group("rest").strip()
+    # "remind me in 20 minutes to drink water", "remind me at 6pm to call mom"
+    for split in re.finditer(r"\s+(?:to|that|about|of)\s+", rest):
+        when, text = rest[: split.start()], rest[split.end() :]
+        if _is_time(when):
+            return Command("set_reminder", {"text": text.strip(), "when": when.strip()})
+    # "remind me to drink water in 20 minutes", "remind me to call mom at 6pm"
+    said = re.match(r"(?:to|that|about|of)\s+(?P<body>.+)", rest)
+    if said:
+        body = said.group("body")
+        for split in re.finditer(r"\s+(?=(?:in|at|after|tomorrow|tonight|today|on|this|by|next)\b)", body):
+            text, when = body[: split.start()], body[split.end() :]
+            if _is_time(when):
+                return Command("set_reminder", {"text": text.strip(), "when": when.strip()})
+    if _is_time(rest):  # "remind me in 20 minutes": the skill asks what about
+        return Command("set_reminder", {"text": "", "when": rest})
+    return None
+
+
+@_rule(
+    rf"(?:list|show|tell|read|check|give|see)(?:\s+me)?(?:\s+all(?:\s+of)?)?\s+(?:my\s+|the\s+)?{_ITEMS}"
+    rf"(?:(?:\s*,\s*|\s+and\s+|\s+or\s+){_ITEMS})*",
+    rf"what\s+(?:are\s+)?(?:my\s+)?{_ITEMS}(?:\s+(?:do\s+i\s+have|have\s+i\s+(?:got|set)|are\s+(?:there|set|on)|did\s+i\s+set))?",
+    rf"(?:do\s+i\s+have|have\s+i\s+got|are\s+there)\s+any\s+{_ITEMS}(?:\s+set)?",
+    rf"any\s+{_ITEMS}(?:\s+set)?",
+    rf"(?:my\s+)?{_ITEMS}",
+)
+def _list_reminders(match: re.Match[str]) -> Command:
+    return Command("list_reminders")
+
+
+@_rule(
+    rf"{_CANCEL}\s+(?:all|every|each)(?:\s+(?:of\s+)?(?:my|the))?\s+(?P<kind>{_ITEMS})",
+    rf"{_CANCEL}\s+(?:my|the)\s+(?P<kind>reminders|timers|alarms)",
+)
+def _cancel_all(match: re.Match[str]) -> Command:
+    kind = match.group("kind").lower().rstrip("s")
+    # "Reminders" means all of them (the list of reminders shows timers and alarms too).
+    return Command("cancel_reminder", {"which": "all", "kind": "any" if kind == "reminder" else kind})
+
+
+@_rule(
+    rf"{_CANCEL}\s+(?:the\s+)?(?:reminder|timer|alarm)\s+(?:number\s+|no\.?\s+|#)?(?P<which>\d{{1,2}})",
+    rf"{_CANCEL}\s+{_THE}(?P<kind>reminder|timer|alarm)(?:\s+(?:to|about|for|called|at|that)\s+(?P<which>.+))?",
+    rf"{_CANCEL}\s+{_THE}(?P<which>.+?)\s+(?P<kind>reminder|timer|alarm)",
+)
+def _cancel(match: re.Match[str]) -> Command | None:
+    groups = match.groupdict()
+    kind = (groups.get("kind") or "any").lower()
+    which = (groups.get("which") or "").strip()
+    if not groups.get("kind"):
+        return Command("cancel_reminder", {"which": which})  # a number from the list
+    if len(which.split()) > MAX_NAME_WORDS:
+        return None
+    return Command("cancel_reminder", {"which": which or kind, "kind": "any" if kind == "reminder" else kind})
+
+
+@_rule(
+    r"(?:set|start|put\s+on|make|create)\s+(?:(?:a|an|the|my)\s+)?timer\s+(?:for|of)\s+(?P<d>.+?)"
+    r"(?:\s+(?:for|called|named)\s+(?P<label>.+))?",
+    r"(?:set|start|put\s+on|make|create)\s+(?:a|an|the|my)\s+(?P<d>.+?)\s+timer(?:\s+(?:for|called|named)\s+(?P<label>.+))?",
+    r"timer\s+(?:for\s+)?(?P<d>.+)",
+    r"(?P<d>.+?)\s+timer",
+)
+def _timer(match: re.Match[str]) -> Command | None:
+    duration = re.sub(r"^(?:a|an)\s+(?=\d)", "", match.group("d").strip(), flags=re.IGNORECASE)
+    if parse_duration(duration) is None:
+        return None
+    arguments: dict[str, Any] = {"duration": duration}
+    label = (match.groupdict().get("label") or "").strip()
+    if label:
+        arguments["label"] = label
+    return Command("set_timer", arguments)
+
+
+@_rule(
+    r"(?:set|make|create|put)\s+(?:(?:an?|the|my)\s+)?alarm\s+(?:for|at|to)\s+(?P<t>.+?)"
+    r"(?:\s+(?:for|called|to)\s+(?P<label>.+))?",
+    r"(?:set|make|create)\s+(?:(?:an?|the|my)\s+)?(?P<t>.+?)\s+alarm",
+    r"wake\s+me(?:\s+up)?\s+(?:at\s+|by\s+)?(?P<t>.+)",
+    r"alarm\s+(?:for|at)\s+(?P<t>.+)",
+)
+def _alarm(match: re.Match[str]) -> Command | None:
+    time = match.group("t").strip()
+    try:
+        if parse_clock(time, now()) is None and not _is_time(time):
+            return None
+    except TimeError as exc:
+        if not exc.understood:
+            return None
+    arguments: dict[str, Any] = {"time": time}
+    label = (match.groupdict().get("label") or "").strip()
+    if label:
+        arguments["label"] = label
+    return Command("set_alarm", arguments)
 
 
 # -- volume ----------------------------------------------------------------------------------

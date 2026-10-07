@@ -15,6 +15,8 @@ import pytest
 
 from neon.pc import system as pc_system
 from neon.pc.mock import FakeWindows
+from neon.skills import weather as weather_skill
+from neon.skills import web_search as web_search_skill
 from neon.skills.registry import SkillContext, SkillRegistry, discover_skills
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +36,7 @@ NEON_ENV_VARS = (
     "NEON_TTS",
     "NEON_TTS_VOICE",
     "NEON_TTS_RATE",
+    "NEON_CITY",
 )
 FIXED_NOW = datetime(2026, 10, 4, 18, 30, 15, tzinfo=timezone(timedelta(hours=2)))
 
@@ -53,6 +56,20 @@ def _no_real_pc() -> Iterator[None]:
         yield
     finally:
         pc_system.use(previous)
+
+
+@pytest.fixture(autouse=True)
+def _no_internet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Web search and the weather never use the real internet in tests: they act as if it were down."""
+
+    def no_search(query: str, max_results: int = 5) -> list[dict[str, str]]:
+        raise web_search_skill.SearchUnavailable(web_search_skill.NO_INTERNET)
+
+    def no_weather(url: str, timeout: float = 10.0) -> object:
+        raise weather_skill.WeatherUnavailable("no internet in tests")
+
+    monkeypatch.setattr(web_search_skill, "run_search", no_search)
+    monkeypatch.setattr(weather_skill, "fetch_json", no_weather)
 
 
 @pytest.fixture

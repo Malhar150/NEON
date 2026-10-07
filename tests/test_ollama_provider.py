@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from neon.config import Settings
-from neon.llm import LLMConnectionError, LLMError, MockProvider, OllamaProvider, ToolCall, create_provider
+from neon.llm import LLMConnectionError, LLMError, MockProvider, Notice, OllamaProvider, ToolCall, create_provider
 from neon.llm.ollama import _is_loopback
 
 TOOLS = [
@@ -279,8 +279,95 @@ def test_health_check_exact_tag() -> None:
 
 
 def test_health_check_reports_missing_model() -> None:
-    warnings = make_provider(FakeOllama(tags("qwen3:4b"))).health_check()
-    assert warnings == ["The model 'llama3.2' is not downloaded yet. Run: ollama pull llama3.2"]
+    provider = make_provider(FakeOllama(tags("qwen3:4b")))
+    warnings = provider.health_check()
+    assert warnings == [
+        "The model llama3.2 isn't downloaded yet, so Neon can't answer questions. "
+        "To download it, run: ollama pull llama3.2"
+    ]
+    assert not isinstance(warnings[0], Notice)  # a real problem: Neon can't answer
+    assert provider.model == "llama3.2"
+
+
+def test_missing_model_falls_back_to_llama() -> None:
+    fake = FakeOllama(tags("llama3.2:latest", "nomic-embed-text:latest"), chat_reply("Hi!"))
+    provider = make_provider(fake, model="qwen3:4b")
+    warnings = provider.health_check()
+    assert warnings == [
+        "The model qwen3:4b isn't downloaded yet, so Neon is using llama3.2 for now. "
+        "For smarter answers, run: ollama pull qwen3:4b"
+    ]
+    assert isinstance(warnings[0], Notice)  # a tip: Neon still works
+    assert provider.model == "llama3.2"
+    assert provider.configured_model == "qwen3:4b"
+    assert provider.describe() == "ollama (llama3.2)"
+    provider.chat(MESSAGES, TOOLS)
+    assert fake.payload(1)["model"] == "llama3.2"
+
+
+def test_fallback_uses_the_size_that_is_downloaded() -> None:
+    provider = make_provider(FakeOllama(tags("llama3.2:1b")), model="qwen3:4b")
+    check = provider.check_model()
+    assert check.fallback == "llama3.2:1b"
+    assert provider.model == "llama3.2:1b"
+    assert check.problem == "The model qwen3:4b isn't downloaded yet, so Neon is using llama3.2:1b for now."
+    assert check.fix == "For smarter answers, run: ollama pull qwen3:4b"
+
+
+def test_no_fallback_when_nothing_is_downloaded() -> None:
+    provider = make_provider(FakeOllama(tags()), model="qwen3:4b")
+    check = provider.check_model()
+    assert not check.ok
+    assert check.fallback == ""
+    assert check.fix == "To download it, run: ollama pull qwen3:4b"
+    assert provider.model == "qwen3:4b"
+
+
+def test_check_model_ready() -> None:
+    check = make_provider(FakeOllama(tags("qwen3:4b")), model="qwen3:4b").check_model()
+    assert check.ok
+    assert check.message == ""
+
+
+def test_check_model_unreachable_has_the_fix_apart() -> None:
+    check = make_provider(FakeOllama(httpx.ConnectError("refused"))).check_model()
+    assert check.problem == "Can't reach Ollama at http://127.0.0.1:11434."
+    assert "open the Ollama app" in check.fix
+
+
+def test_requests_ask_thinking_models_not_to_think() -> None:
+    fake = FakeOllama(chat_reply("42"), chat_reply("43"))
+    provider = make_provider(fake, model="qwen3:4b")
+    provider.chat(MESSAGES, TOOLS)
+    provider.chat(MESSAGES, [])
+    assert fake.payload(0)["think"] is False
+    assert fake.payload(1)["think"] is False  # also without tools
+
+
+def test_think_option_is_dropped_when_ollama_rejects_it() -> None:
+    fake = FakeOllama(
+        httpx.Response(400, json={"error": 'invalid value for "think"'}),
+        chat_reply("Hello!"),
+        chat_reply("Again."),
+    )
+    provider = make_provider(fake)
+    assert provider.chat(MESSAGES, TOOLS).content == "Hello!"
+    assert "think" in fake.payload(0)
+    assert "think" not in fake.payload(1)
+    assert provider.chat(MESSAGES, TOOLS).content == "Again."
+    assert "think" not in fake.payload(2)  # remembered
+
+
+def test_qwen3_thinking_is_never_shown() -> None:
+    replies = [
+        "<think>\n\n</think>\n\nIt's 42.",  # qwen3 with thinking turned off
+        "<think>The user wants 6*7. That is 42.</think>It's 42.",
+        "The user wants 6*7.</think>It's 42.",  # the opening tag was lost
+        "<THINK>hmm</THINK> It's 42.",
+    ]
+    for content in replies:
+        response = make_provider(FakeOllama(chat_reply(content)), model="qwen3:4b").chat(MESSAGES, TOOLS)
+        assert response.content == "It's 42."
 
 
 def test_health_check_reports_unreachable_server() -> None:

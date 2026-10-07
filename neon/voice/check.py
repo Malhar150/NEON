@@ -1,5 +1,6 @@
 """``python cli.py --voice-check``: test the microphone, speech recognition and the voice.
 
+It also checks that Ollama is running and has the language model downloaded.
 Every check prints one line starting with PASS, FAIL or SKIP; each FAIL comes
 with a plain-English fix. The exit code is 0 only when nothing failed.
 """
@@ -13,6 +14,7 @@ import time
 from typing import Callable
 
 from neon.config import Settings, VoiceSettings
+from neon.llm import LLMProvider, Notice, create_provider
 from neon.voice.audio import ListenSettings, Recording, record, speech_thresholds
 from neon.voice.errors import VoiceDependencyError, VoiceError, require
 from neon.voice.microphone import SoundDeviceMicrophone, list_microphones
@@ -77,8 +79,9 @@ def run_voice_check(
     *,
     write: Write = print,
     record_seconds: float = CHECK_RECORD_SECONDS,
+    make_provider: Callable[[Settings], LLMProvider] | None = None,
 ) -> int:
-    """Run every voice check, print the results, and return the exit code."""
+    """Run every voice check (and the language-model check), print the results, and return the exit code."""
     voice = settings.voice
     report = _Report(write)
     write("NEON voice check")
@@ -198,12 +201,52 @@ def run_voice_check(
                     "level above passed, try a larger model with NEON_STT_MODEL=small.en in .env.",
                 )
 
+    # 7. The language model (Ollama).
+    check_language_model(report, settings, make_provider or create_provider)
+
     if report.failed:
         plural = "check" if report.failed == 1 else "checks"
         write(f"{report.failed} {plural} failed. Fix the FAIL lines above, then run: python cli.py --voice-check")
         return 1
     write("All checks passed. Start voice mode with: python cli.py --voice")
     return 0
+
+
+def check_language_model(
+    report: _Report, settings: Settings, make_provider: Callable[[Settings], LLMProvider]
+) -> None:
+    """Is Ollama running, and is the model downloaded? Says the exact ``ollama pull`` command if not."""
+    if settings.provider == "mock":
+        report.skip("Language model", "NEON_PROVIDER=mock uses the offline mock provider")
+        return
+    try:
+        provider = make_provider(settings)
+    except Exception as exc:  # noqa: BLE001 - a bad setting: say it, don't crash the check
+        report.fail(f"Language model: Neon could not start it ({exc})", "Check NEON_MODEL and OLLAMA_HOST in .env.")
+        return
+    try:
+        check_model = getattr(provider, "check_model", None)
+        if callable(check_model):
+            found = check_model()
+            if found.ok:
+                report.passed(f"Language model: {provider.model} is downloaded and Ollama is running")
+            elif found.fallback:
+                configured = getattr(provider, "configured_model", settings.model)
+                report.fail(
+                    f"Language model: {configured} isn't downloaded yet (until then Neon uses {found.fallback})",
+                    f"Run: ollama pull {configured}",
+                )
+            else:
+                report.fail(f"Language model: {found.problem}", found.fix)
+            return
+        warnings = provider.health_check()
+        problems = [warning for warning in warnings if not isinstance(warning, Notice)]
+        if problems:
+            report.fail(f"Language model: {problems[0]}", "See the message above.")
+        else:
+            report.passed(f"Language model: {provider.describe()} is ready", *warnings)
+    finally:
+        provider.close()
 
 
 def _check_levels(report: _Report, recording: Recording, voice: VoiceSettings) -> None:

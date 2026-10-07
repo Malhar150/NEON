@@ -11,12 +11,16 @@ from neon.core.honesty import claims_action, honest_reply
 from neon.core.prompts import DEFAULT_SYSTEM_PROMPT
 from neon.core.router import Command
 from neon.llm.base import LLMError, LLMProvider, Message, ToolCall
+from neon.llm.parsing import strip_thinking
 from neon.memory.history import ConversationMemory
 from neon.skills.registry import SkillRegistry, SkillResult
 
 log = logging.getLogger(__name__)
 
 DEFAULT_HISTORY_WINDOW = 40
+#: Skills whose results are news about the world: after one of them, "The bridge has been
+#: opened." is a fact from the results, not Neon claiming it did something.
+NEWS_SKILLS = frozenset({"web_search"})
 EMPTY_REPLY = "Sorry, I didn't get an answer from the model. Please try again."
 
 #: Finds plain commands that run without the model (see :func:`neon.core.router.route`).
@@ -60,7 +64,8 @@ class Agent:
 
     With a ``router``, plain commands such as "open notepad" or "volume up"
     skip the model: the router names the skill, it runs at once, and its
-    result is the reply.
+    result is the reply. For a few commands ("search the web for ...") the
+    model then turns the skill's result into the answer (``Command.explain``).
     """
 
     def __init__(
@@ -105,7 +110,7 @@ class Agent:
                 steps += 1
                 response = self.provider.chat(self._context(turn_start), tools)
                 if not response.tool_calls:
-                    reply = (response.content or "").strip() or EMPTY_REPLY
+                    reply = strip_thinking(response.content or "").strip() or EMPTY_REPLY
                     corrected = self._made_up_action(reply, calls)
                     if corrected:
                         log.info("Replaced a reply that claimed an action no skill did: %r", reply)
@@ -117,7 +122,7 @@ class Agent:
                 self.memory.add(
                     {
                         "role": "assistant",
-                        "content": response.content or "",
+                        "content": strip_thinking(response.content or "").strip(),
                         "tool_calls": [call.to_message() for call in response.tool_calls],
                     }
                 )
@@ -171,17 +176,40 @@ class Agent:
             raise
         log.info("Command %r ran %s(%r): %s", text, call.name, call.arguments, "done" if result.ok else "failed")
         self.memory.add({"role": "tool", "content": result.output, "tool_name": call.name})
-        reply = command_reply(result)
+        record = SkillCallRecord(call.name, call.arguments, result)
+        reply, steps, corrected = command_reply(result), 0, False
+        if command.explain and result.ok:
+            explained = self._explain(turn_start, record)
+            if explained is not None:
+                reply, corrected = explained
+                steps = 1
         self.memory.add({"role": "assistant", "content": reply})
         self._save()
-        record = SkillCallRecord(call.name, call.arguments, result)
-        return TurnResult(reply=reply, skill_calls=[record], steps=0, routed=True)
+        return TurnResult(reply=reply, skill_calls=[record], steps=steps, corrected=corrected, routed=True)
+
+    def _explain(self, turn_start: int, record: SkillCallRecord) -> tuple[str, bool] | None:
+        """Ask the model to answer from a command's result. None when it can't (the result is the reply)."""
+        try:
+            # The skill schemas go along so the conversation looks as it does when the model calls
+            # a skill itself; if it asks for another skill instead of answering, the result is shown.
+            response = self.provider.chat(self._context(turn_start), self.skills.tool_schemas())
+        except LLMError as exc:
+            log.warning("The model could not explain the %s result: %s", record.name, exc)
+            return None
+        reply = strip_thinking(response.content or "").strip()
+        if not reply or response.tool_calls:
+            return None
+        if self._made_up_action(reply, [record]):
+            log.info("Replaced a reply that claimed an action no skill did: %r", reply)
+            return honest_reply([]), True
+        return reply, False
 
     def _made_up_action(self, reply: str, calls: list[SkillCallRecord]) -> bool:
         """True when ``reply`` claims an action but no action skill succeeded in this turn."""
         if any(call.result.ok and self._is_action(call.name) for call in calls):
             return False
-        return claims_action(reply)
+        news = any(call.result.ok and call.name in NEWS_SKILLS for call in calls)
+        return claims_action(reply, announcements=not news)
 
     def _failed_actions(self, calls: list[SkillCallRecord]) -> list[str]:
         return [call.result.output for call in calls if not call.result.ok and self._is_action(call.name)]

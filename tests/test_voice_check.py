@@ -5,9 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 import pytest
 
 from neon.config import Settings, VoiceSettings
+from neon.llm import OllamaProvider
 from neon.voice import check
 from neon.voice.errors import MISSING_EXTRA_MESSAGE, VoiceDependencyError, VoiceError
 from neon.voice.microphone import MicrophoneInfo
@@ -35,6 +37,8 @@ class Parts:
     tts: TextToSpeech = field(default_factory=lambda: MockTTS(voices=["Microsoft David Desktop", "Microsoft Zira Desktop"]))
     microphone_devices: list[Any] = field(default_factory=list)
     stt_options: list[dict[str, Any]] = field(default_factory=list)
+    #: The models Ollama has downloaded, or an error for "Ollama is not running".
+    ollama_models: list[str] | BaseException = field(default_factory=lambda: ["qwen3:4b", "llama3.2:latest"])
 
 
 def _result(value: Any) -> Any:
@@ -60,6 +64,16 @@ def parts(monkeypatch: pytest.MonkeyPatch) -> Parts:
     monkeypatch.setattr(check, "SoundDeviceMicrophone", make_microphone)
     monkeypatch.setattr(check, "FasterWhisperSTT", make_stt)
     monkeypatch.setattr(check, "create_tts", lambda voice: found.tts)
+
+    def ollama(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/tags"
+        models = _result(found.ollama_models)
+        return httpx.Response(200, json={"models": [{"name": name} for name in models]})
+
+    def make_provider(settings: Settings) -> OllamaProvider:
+        return OllamaProvider(settings.model, settings.ollama_host, transport=httpx.MockTransport(ollama))
+
+    monkeypatch.setattr(check, "create_provider", make_provider)
     return found
 
 
@@ -80,7 +94,7 @@ def test_everything_passes(parts: Parts, tmp_path: Any) -> None:
     settings = Settings(data_dir=tmp_path, voice=VoiceSettings(mic_device="headset"))
     code, lines = run_check(settings)
     assert code == 0
-    assert statuses(lines) == ["PASS"] * 6
+    assert statuses(lines) == ["PASS"] * 7
     text = "\n".join(lines)
     assert lines[0] == "NEON voice check"
     assert "Settings: speech model base.en, microphone headset, speech threshold at most 0.01" in text
@@ -94,6 +108,7 @@ def test_everything_passes(parts: Parts, tmp_path: Any) -> None:
     assert 'say "testing one two three" now...' in text
     assert "PASS  Microphone level: 3.0 s recorded (loudest 0.12, background 0.0029, speech threshold 0.0088)" in text
     assert 'PASS  Heard: "Testing one, two, three."' in text
+    assert "PASS  Language model: qwen3:4b is downloaded and Ollama is running" in text
     assert lines[-1] == "All checks passed. Start voice mode with: python cli.py --voice"
 
     assert parts.tts.spoken == ["NEON voice check"]  # type: ignore[attr-defined]
@@ -112,7 +127,7 @@ def test_missing_voice_packages(parts: Parts) -> None:
     assert "SKIP  Microphones (needs the voice packages)" in lines
     assert "SKIP  Speech model (needs the voice packages)" in lines
     assert "SKIP  Recording (needs a microphone)" in lines
-    assert statuses(lines).count("PASS") == 1  # the speaker still works without the extra
+    assert statuses(lines).count("PASS") == 2  # the speaker and the model still work without the extra
     assert lines[-1] == "1 check failed. Fix the FAIL lines above, then run: python cli.py --voice-check"
 
 
@@ -269,3 +284,44 @@ def test_voice_package_versions(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(check.importlib.metadata, "version", version)
     assert check.voice_package_versions() == ["faster-whisper 1.2.1", "sounddevice 0.5.6", "numpy ?"]
+
+
+# -- the language model -----------------------------------------------------------------------
+
+
+def test_missing_model_says_which_ollama_pull_to_run(parts: Parts, tmp_path: Any) -> None:
+    parts.ollama_models = ["llama3.2:latest"]
+    code, lines = run_check(Settings(data_dir=tmp_path))
+    assert code == 1
+    index = lines.index("FAIL  Language model: qwen3:4b isn't downloaded yet (until then Neon uses llama3.2)")
+    assert lines[index + 1] == "      Fix: Run: ollama pull qwen3:4b"
+
+
+def test_missing_model_without_a_fallback(parts: Parts, tmp_path: Any) -> None:
+    parts.ollama_models = []
+    code, lines = run_check(Settings(data_dir=tmp_path))
+    assert code == 1
+    index = lines.index(
+        "FAIL  Language model: The model qwen3:4b isn't downloaded yet, so Neon can't answer questions."
+    )
+    assert lines[index + 1] == "      Fix: To download it, run: ollama pull qwen3:4b"
+
+
+def test_ollama_not_running(parts: Parts, tmp_path: Any) -> None:
+    parts.ollama_models = httpx.ConnectError("refused")
+    code, lines = run_check(Settings(data_dir=tmp_path))
+    assert code == 1
+    index = lines.index("FAIL  Language model: Can't reach Ollama at http://127.0.0.1:11434.")
+    assert "open the Ollama app" in lines[index + 1]
+
+
+def test_another_model_from_the_settings(parts: Parts, tmp_path: Any) -> None:
+    code, lines = run_check(Settings(data_dir=tmp_path, model="llama3.2"))
+    assert code == 0
+    assert "PASS  Language model: llama3.2 is downloaded and Ollama is running" in lines
+
+
+def test_mock_provider_skips_the_model_check(parts: Parts, tmp_path: Any) -> None:
+    code, lines = run_check(Settings(data_dir=tmp_path, provider="mock"))
+    assert code == 0
+    assert "SKIP  Language model (NEON_PROVIDER=mock uses the offline mock provider)" in lines

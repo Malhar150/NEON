@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from neon.config import Settings
 from neon.core import build_agent
 from neon.llm import MockProvider, OllamaProvider
 from neon.pc.mock import FakeWindows
+from neon.voice import VoiceSession
 from tests.conftest import ROOT
 
 
@@ -57,7 +59,7 @@ def test_scripted_session(
         ],
     )
     assert code == 0
-    assert "NEON v0.4.0 (text mode)" in out
+    assert "NEON v0.5.0 (text mode)" in out
     assert "Model: mock (rule-based)" in out
     assert "Neon> It is Sunday, 4 October 2026, 18:30 local time" in out
     assert '  [skill] calculator {"expression": "(2 + 3) * 4"}' in out
@@ -65,7 +67,7 @@ def test_scripted_session(
     assert "Neon> Saved note #1: buy milk" in out
     assert "1. buy milk (added " in out
     assert '  [skill] web_search {"query": "python news"}  (failed)' in out
-    assert "Neon> Sorry, that didn't work: Web search isn't set up yet" in out
+    assert "Neon> Sorry, that didn't work: I couldn't search the web just now" in out  # no internet in tests
     assert "Conversation history cleared. Your notes are kept." in out
     assert out.rstrip().endswith("Goodbye.")
     assert "never read" not in out
@@ -152,7 +154,7 @@ def test_unreachable_ollama_gives_a_clear_message(
     monkeypatch.setattr(cli, "create_provider", offline_ollama)
     code, out, err = run_cli(monkeypatch, capsys, tmp_path, ["hello", "/exit"], "--provider", "ollama")
     assert code == 0
-    assert "Model: ollama (llama3.2)" in out
+    assert "Model: ollama (qwen3:4b)" in out
     assert "Warning: Can't reach Ollama at http://127.0.0.1:11434" in out
     assert "Neon> Can't reach Ollama at http://127.0.0.1:11434" in out
     assert "NEON_PROVIDER=mock" in out
@@ -239,7 +241,7 @@ def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as info:
         cli.main(["--version"])
     assert info.value.code == 0
-    assert "NEON 0.4.0" in capsys.readouterr().out
+    assert "NEON 0.5.0" in capsys.readouterr().out
 
 
 def test_cli_as_a_subprocess(tmp_path: Path) -> None:
@@ -268,7 +270,7 @@ def test_cli_as_a_subprocess(tmp_path: Path) -> None:
     assert "Traceback" not in completed.stdout + completed.stderr
     assert completed.stderr == ""  # the log goes to the file, not the terminal
     saved = (tmp_path / "data" / "neon.log").read_text(encoding="utf-8")
-    assert "NEON 0.4.0 started" in saved and "Mode: text | provider mock" in saved
+    assert "NEON 0.5.0 started" in saved and "Mode: text | provider mock" in saved
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="on Windows this would really open Notepad")
@@ -287,3 +289,112 @@ def test_pc_commands_as_a_subprocess(tmp_path: Path) -> None:
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.count("Neon> PC control only works on Windows, so nothing was done.") == 2
     assert completed.stderr == ""
+
+
+# -- Stage 5: the model fallback and reminders -------------------------------------------------
+
+ORIGINAL_RUN_REPL = cli.run_repl
+
+
+def test_a_missing_model_falls_back_with_a_note(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def ollama(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "llama3.2:latest"}]})
+        assert json.loads(request.content)["model"] == "llama3.2"
+        return httpx.Response(200, json={"message": {"role": "assistant", "content": "Hi there!"}})
+
+    def fake_ollama(settings: Settings) -> OllamaProvider:
+        return OllamaProvider(model=settings.model, host=settings.ollama_host, transport=httpx.MockTransport(ollama))
+
+    monkeypatch.setattr(cli, "create_provider", fake_ollama)
+    code, out, _err = run_cli(monkeypatch, capsys, tmp_path, ["hello", "/exit"], "--provider", "ollama")
+    assert code == 0
+    assert "Model: ollama (llama3.2)" in out
+    assert (
+        "Note: The model qwen3:4b isn't downloaded yet, so Neon is using llama3.2 for now. "
+        "For smarter answers, run: ollama pull qwen3:4b"
+    ) in out
+    assert "Warning:" not in out
+    assert "Neon> Hi there!" in out
+
+
+def test_reminders_are_set_from_the_terminal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, out, _err = run_cli(
+        monkeypatch,
+        capsys,
+        tmp_path,
+        ["remind me in 20 minutes to drink water", "set a timer for 5 minutes", "list my reminders", "/help", "/exit"],
+    )
+    assert code == 0
+    assert '  [skill] set_reminder {"text": "drink water", "when": "in 20 minutes"}' in out
+    assert "Neon> OK, I'll remind you at " in out
+    assert "(in 20 minutes): drink water. It only goes off while Neon is open." in out
+    assert "Neon> You have 2 reminders:" in out
+    assert cli.REMINDERS_NOTE in out  # in /help
+    saved = json.loads((tmp_path / "data" / "reminders.json").read_text(encoding="utf-8"))
+    assert [item["kind"] for item in saved["reminders"]] == ["reminder", "timer"]
+
+
+def test_a_late_reminder_goes_off_when_the_terminal_chat_starts(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from datetime import timedelta
+
+    from neon.reminders import REMINDER, ReminderBook
+
+    due = datetime.now().astimezone() - timedelta(hours=1)
+    ReminderBook(tmp_path / "data" / "reminders.json").add(REMINDER, "call mom", due, due)
+    lines = iter(["/exit"])
+    gone_off = threading.Event()
+
+    def read(prompt: str) -> str:
+        assert gone_off.wait(10), "the late reminder did not go off"
+        return next(lines)
+
+    real_alert = cli.reminder_alert
+
+    def alert(write, voice):  # type: ignore[no-untyped-def]
+        inner = real_alert(write, voice, show_prompt=lambda: None)
+
+        def wrapped(message, reminder):  # type: ignore[no-untyped-def]
+            inner(message, reminder)
+            gone_off.set()
+
+        return wrapped
+
+    monkeypatch.setattr(cli, "reminder_alert", alert)
+    monkeypatch.setattr(cli, "run_repl", lambda agent, voice=None: ORIGINAL_RUN_REPL(agent, read=read, voice=voice))
+    code, out, _err = run_cli(monkeypatch, capsys, tmp_path, [])
+    assert code == 0
+    assert "Neon> Sorry, this one is late (it was due at " in out
+    assert "Reminder: call mom." in out
+
+
+def test_reminder_alert_prints_and_speaks() -> None:
+    from neon.reminders import REMINDER, Reminder
+    from neon.voice.mock import FakeMicrophone, MockSTT, MockTTS
+
+    now = datetime.now().astimezone()
+    reminder = Reminder(1, REMINDER, "drink water", now, now)
+    written: list[str] = []
+    prompts: list[str] = []
+    tts = MockTTS()
+    voice = VoiceSession(FakeMicrophone(), MockSTT(), tts)
+
+    alert = cli.reminder_alert(written.append, voice, show_prompt=lambda: prompts.append("You> "))
+    alert("Reminder: drink water.", reminder)  # while Neon is busy: no prompt to show again
+    assert written == ["Neon> Reminder: drink water."]
+    assert prompts == []
+    assert tts.spoken == ["Reminder: drink water."]
+
+    cli._at_prompt.set()  # while the chat waits for typing
+    try:
+        alert("Reminder: drink water.", reminder)
+    finally:
+        cli._at_prompt.clear()
+    assert written[-1] == "\nNeon> Reminder: drink water."
+    assert prompts == ["You> "]

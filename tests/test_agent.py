@@ -222,7 +222,10 @@ def test_rule_based_mock_end_to_end(registry: SkillRegistry, memory: Conversatio
     assert agent.chat("calculate 2 + 3 * 4").reply == "2 + 3 * 4 = 14"
     assert agent.chat("add note buy milk").reply == "Saved note #1: buy milk"
     assert "1. buy milk" in agent.chat("list my notes").reply
-    assert "Web search isn't set up yet" in agent.chat("search for neon lights").reply
+    assert agent.chat("search for neon lights").reply == (
+        "Sorry, that didn't work: I couldn't search the web just now: the search site didn't answer. "
+        "Check that the computer is connected to the internet, then try again."
+    )  # the tests have no internet (see conftest.py)
     assert agent.chat("calculate 1/0").reply == "Sorry, that didn't work: division by zero"
 
 
@@ -245,3 +248,24 @@ def test_build_agent_wires_everything(tmp_path: Path) -> None:
 
     custom = MockProvider(["hi"])
     assert build_agent(settings, provider=custom).provider is custom
+
+
+def test_thinking_text_is_never_the_reply(registry: SkillRegistry, memory: ConversationMemory) -> None:
+    agent = make_agent(
+        MockProvider(
+            [
+                LLMResponse(content="<think>Use the calculator.</think>", tool_calls=[ToolCall("calculator", {"expression": "6*7"})]),
+                "<think>It returned 42.</think>6 times 7 is 42.",
+            ]
+        ),
+        registry,
+        memory,
+    )
+    result = agent.chat("what is 6*7?")
+    assert result.reply == "6 times 7 is 42."
+    assert all("think" not in str(message.get("content")) for message in memory.messages)
+
+
+def test_a_reply_that_is_only_thinking_gets_the_fallback(registry: SkillRegistry, memory: ConversationMemory) -> None:
+    agent = make_agent(MockProvider(["<think>Hmm, what should I say?"]), registry, memory)
+    assert agent.chat("hi").reply == EMPTY_REPLY

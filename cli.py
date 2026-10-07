@@ -18,6 +18,7 @@ if sys.version_info < (3, 11):  # pragma: no cover - checked before anything els
 import argparse
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -26,8 +27,9 @@ from neon.config import PROVIDERS, ConfigError, Settings, load_settings
 from neon.core import Agent, SkillCallRecord, build_agent
 from neon.core.confirm import parse_yes_no
 from neon.gui.app import run_gui
-from neon.llm import create_provider
+from neon.llm import Notice, create_provider
 from neon.logs import configure_console, current_log_file, details_hint, log_file
+from neon.reminders import Reminder, ReminderScheduler, book_for
 from neon.voice import VoiceDependencyError, VoiceError, VoiceSession, create_voice_session
 from neon.voice.check import run_voice_check
 
@@ -45,8 +47,13 @@ CONFIRM_PROMPT_VOICE = "Yes or no? (type it, or press Enter and say it) "
 NOT_UNDERSTOOD = "  Please answer yes or no."
 #: How many unclear answers before a question counts as a no.
 CONFIRM_ATTEMPTS = 3
+REMINDERS_NOTE = "Reminders, timers and alarms only go off while Neon is open."
 
 log = logging.getLogger("neon.cli")
+#: One reply is spoken at a time (a reminder can go off while Neon is speaking).
+_speaking = threading.Lock()
+#: Set while the chat waits at the "You> " prompt, so a reminder can show the prompt again.
+_at_prompt = threading.Event()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -107,13 +114,15 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         print(f"Could not start Neon: {exc}", file=sys.stderr)
         return 1
 
+    scheduler: ReminderScheduler | None = None
     try:
         print(f"NEON v{__version__} ({'voice' if voice is not None else 'text'} mode)")
+        warnings = agent.provider.health_check()  # may switch to the fallback model
         print(f"Model: {agent.provider.describe()} | Data folder: {settings.data_dir}")
         if settings.provider == "mock":
             print("Using the offline mock provider: replies are simple rule-based answers.")
-        for warning in agent.provider.health_check():
-            print(f"Warning: {warning}")
+        for warning in warnings:
+            print(f"{'Note' if isinstance(warning, Notice) else 'Warning'}: {warning}")
         if voice is not None:
             print(voice.describe())
             try:
@@ -130,9 +139,37 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
                 return 1
             print(VOICE_HINT)
         print("Type /help for commands, /exit to quit.")
+        scheduler = ReminderScheduler(book_for(settings.data_dir), reminder_alert(print, voice))
+        scheduler.start()
         return run_repl(agent, voice=voice)
     finally:
+        if scheduler is not None:
+            scheduler.stop()
         agent.provider.close()
+
+
+def reminder_alert(
+    write: Callable[[str], None],
+    voice: VoiceSession | None,
+    *,
+    show_prompt: Callable[[], None] | None = None,
+) -> Callable[[str, Reminder], None]:
+    """What the terminal does when a reminder goes off (on the scheduler's thread): print it, and say it."""
+
+    def alert(message: str, reminder: Reminder) -> None:
+        waiting = _at_prompt.is_set()
+        write(f"\n{REPLY_PREFIX}{message}" if waiting else f"{REPLY_PREFIX}{message}")
+        if waiting:  # show the prompt again, so it is clear that typing still works
+            (show_prompt or _show_prompt)()
+        if voice is not None:
+            _reply_voice(message, write, voice)
+
+    return alert
+
+
+def _show_prompt() -> None:
+    sys.stdout.write(PROMPT)
+    sys.stdout.flush()
 
 
 def run_repl(
@@ -154,11 +191,14 @@ def run_repl(
     agent.skills.context.ask = confirm
     while True:
         try:
+            _at_prompt.set()
             line = read(PROMPT)
         except (EOFError, KeyboardInterrupt):
             write("")
             write("Goodbye.")
             return 0
+        finally:
+            _at_prompt.clear()
         text = line.strip()
         confirm.spoken = False
         if not text:
@@ -255,10 +295,14 @@ def _listen(voice: VoiceSession, write: Callable[[str], None]) -> str | None:
 
 def _reply(text: str, write: Callable[[str], None], voice: VoiceSession | None) -> None:
     write(f"{REPLY_PREFIX}{text}")
-    if voice is None:
-        return
+    if voice is not None:
+        _reply_voice(text, write, voice)
+
+
+def _reply_voice(text: str, write: Callable[[str], None], voice: VoiceSession) -> None:
     try:
-        voice.speak(text, write)
+        with _speaking:
+            voice.speak(text, write)
     except KeyboardInterrupt:
         write("  (stopped speaking)")
     except Exception as exc:  # noqa: BLE001 - keep the chat alive
@@ -294,6 +338,7 @@ def help_text(agent: Agent, *, voice: bool = False) -> str:
         lines.append(f"  {found.name:<{width}}{summary}.")
     lines.append("")
     lines.append("Anything else you type is sent to Neon.")
+    lines.append(REMINDERS_NOTE)
     return "\n".join(lines)
 
 

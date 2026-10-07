@@ -969,3 +969,98 @@ def test_describe_skill_call() -> None:
     assert describe_skill_call(SkillCallRecord("add_note", "not json", failed)) == "add_note · 'not json' (failed)"
     long = describe_skill_call(SkillCallRecord("add_note", {"text": "x" * 200}, ok))
     assert len(long) <= 90 and long.endswith("…")
+
+
+# -- reminders and the model check (Stage 5) ------------------------------------------------------
+
+
+def test_a_reminder_is_shown_chimed_and_spoken(tmp_path: Path) -> None:
+    tts = MockTTS()
+    assistant = make(tmp_path, tts=tts)
+    chimes: list[str] = []
+    assistant._chime = lambda: chimes.append("ding")
+    assistant.notify_reminder("Reminder: drink water.")
+    assistant.process_events()
+    assert lines(assistant, NEON)[-1] == "Reminder: drink water."
+    assert assistant.status == "Reminder: drink water."
+    assert assistant.status_tone == TONE_INFO
+    assert chimes == ["ding"]
+    assert tts.spoken[-1] == "Reminder: drink water."
+
+
+def test_a_reminder_with_speaking_off_still_chimes(tmp_path: Path) -> None:
+    chimes: list[str] = []
+    agent = build_agent(Settings(provider="mock", data_dir=tmp_path / "data"), provider=MockProvider(), voice=False)
+    assistant = Assistant(agent, tts=SilentSpeech(), make_worker=InlineWorker, chime=lambda: chimes.append("ding"))
+    assistant.start()
+    assistant.notify_reminder("Time's up! Your timer for 5 minutes is done.")
+    settle(assistant)
+    assert lines(assistant, NEON)[-1] == "Time's up! Your timer for 5 minutes is done."
+    assert chimes == ["ding"]
+
+
+def test_a_broken_chime_does_not_hide_the_reminder(tmp_path: Path) -> None:
+    tts = MockTTS()
+    assistant = make(tmp_path, tts=tts)
+
+    def broken() -> None:
+        raise OSError("no sound card")
+
+    assistant._chime = broken
+    assistant.notify_reminder("Reminder: stretch.")
+    assistant.process_events()
+    assert lines(assistant, NEON)[-1] == "Reminder: stretch."
+    assert tts.spoken[-1] == "Reminder: stretch."
+
+
+def test_no_reminders_after_closing(tmp_path: Path) -> None:
+    assistant = make(tmp_path)
+    assistant.shutdown()
+    assistant.notify_reminder("Reminder: too late.")
+    assistant.process_events()
+    assert "Reminder: too late." not in lines(assistant)
+
+
+def test_reminders_go_off_in_the_window(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from neon.reminders import REMINDER, ReminderBook
+
+    book = ReminderBook(tmp_path / "data" / "reminders.json")
+    due = datetime.now().astimezone() - timedelta(hours=2)
+    book.add(REMINDER, "call mom", due, due)
+    tts = MockTTS()
+    agent = build_agent(Settings(provider="mock", data_dir=tmp_path / "data"), provider=MockProvider(), voice=True)
+    assistant = Assistant(agent, tts=tts, make_worker=BackgroundWorker, reminder_book=book, chime=lambda: None)
+    assert assistant.reminders is not None
+    assistant.start()  # starts the scheduler: the late reminder goes off at once, on its thread
+    try:
+        wait_for(lambda: any("call mom" in text for text in lines(assistant, NEON)), assistant)
+        message = next(text for text in lines(assistant, NEON) if "call mom" in text)
+        assert message.startswith("Sorry, this one is late (it was due at ")
+        assert message.endswith("Reminder: call mom.")
+        wait_for(lambda: message in tts.spoken, assistant)
+    finally:
+        assistant.shutdown()
+    assert assistant.reminders.join(10)
+    assert book.all() == []
+
+
+def test_falling_back_to_another_model_is_a_note_not_an_error(tmp_path: Path) -> None:
+    from neon.llm import Notice
+
+    note = (
+        "The model qwen3:4b isn't downloaded yet, so Neon is using llama3.2 for now. "
+        "For smarter answers, run: ollama pull qwen3:4b"
+    )
+
+    class FellBack(MockProvider):
+        name = "ollama"
+
+        def health_check(self) -> list[str]:
+            return [Notice(note)]
+
+    assistant = make(tmp_path, provider=FellBack())
+    assert lines(assistant, INFO)[-1] == note
+    assert lines(assistant, ERROR) == []
+    assert assistant.status_tone == TONE_INFO
