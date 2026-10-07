@@ -198,7 +198,7 @@ def test_web_search_then_the_model_answers_from_the_results(tmp_path: Path, sear
     assert result.routed and result.steps == 1 and not result.corrected
     assert [call.name for call in result.skill_calls] == ["web_search"]
     messages, tools = provider.calls[0]
-    assert tools == []  # the model only answers; it can't call more skills here
+    assert "web_search" in {tool["function"]["name"] for tool in tools}
     assert messages[-1]["role"] == "tool"
     assert "Source: https://www.python.org/downloads/release/python-3140/" in messages[-1]["content"]
     assert agent.memory.messages[-1] == {"role": "assistant", "content": result.reply}
@@ -209,6 +209,13 @@ def test_web_search_without_a_model_shows_the_results(tmp_path: Path, search_res
     result = agent.chat("look up python 3.14 online")
     assert result.reply.startswith('Web results for "python 3.14":\n1. Python 3.14.0')
     assert result.steps == 0
+
+
+def test_if_the_model_asks_for_another_skill_the_results_are_shown(tmp_path: Path, search_results: None) -> None:
+    agent, provider = agent_with(tmp_path, [ToolCall("web_search", {"query": "python 3.14 again"})])
+    result = agent.chat("search the web for python 3.14")
+    assert result.reply.startswith('Web results for "python 3.14":')
+    assert [call.name for call in result.skill_calls] == ["web_search"]  # it did not search twice
 
 
 def test_web_search_with_the_offline_mock_provider(tmp_path: Path, search_results: None) -> None:

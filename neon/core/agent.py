@@ -190,7 +190,9 @@ class Agent:
     def _explain(self, turn_start: int, record: SkillCallRecord) -> tuple[str, bool] | None:
         """Ask the model to answer from a command's result. None when it can't (the result is the reply)."""
         try:
-            response = self.provider.chat(self._context(turn_start), [])
+            # The skill schemas go along so the conversation looks as it does when the model calls
+            # a skill itself; if it asks for another skill instead of answering, the result is shown.
+            response = self.provider.chat(self._context(turn_start), self.skills.tool_schemas())
         except LLMError as exc:
             log.warning("The model could not explain the %s result: %s", record.name, exc)
             return None
