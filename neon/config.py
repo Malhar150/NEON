@@ -22,7 +22,9 @@ from dotenv import dotenv_values
 PROVIDERS = ("ollama", "mock")
 
 DEFAULT_PROVIDER = "ollama"
-DEFAULT_MODEL = "llama3.2"
+DEFAULT_MODEL = "qwen3:4b"
+#: Used instead of the configured model when that one is not downloaded but this one is.
+FALLBACK_MODEL = "llama3.2"
 # 127.0.0.1 rather than "localhost": on Windows, "localhost" may try IPv6 first,
 # which adds a noticeable delay when Ollama only listens on IPv4.
 DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
@@ -119,6 +121,13 @@ class Settings:
     max_steps: int = DEFAULT_MAX_STEPS
     request_timeout: float = DEFAULT_TIMEOUT
     voice: VoiceSettings = field(default_factory=VoiceSettings)
+    #: The city the weather skill uses when none is named; empty means "ask which city".
+    city: str = ""
+
+    @property
+    def reminders_file(self) -> Path:
+        """Where reminders, timers and alarms are stored."""
+        return self.data_dir / "reminders.json"
 
     @property
     def history_file(self) -> Path:
@@ -182,15 +191,29 @@ def load_settings(
     if not data_dir.is_absolute():
         data_dir = base.resolve() / data_dir
 
+    model = get("NEON_MODEL") or DEFAULT_MODEL
+    if is_cloud_model(model):
+        raise ConfigError(
+            f"NEON_MODEL={model} is an online model that runs on Ollama's servers, not on your computer. "
+            f"Neon only uses free models on your own computer: set NEON_MODEL={DEFAULT_MODEL} "
+            f"(or {FALLBACK_MODEL})"
+        )
+
     return Settings(
         provider=provider,
-        model=get("NEON_MODEL") or DEFAULT_MODEL,
+        model=model,
         ollama_host=normalize_ollama_host(get("OLLAMA_HOST") or DEFAULT_OLLAMA_HOST),
         data_dir=data_dir,
         max_steps=_parse_int("NEON_MAX_STEPS", get("NEON_MAX_STEPS"), DEFAULT_MAX_STEPS, 1, 50),
         request_timeout=_parse_float("OLLAMA_TIMEOUT", get("OLLAMA_TIMEOUT"), DEFAULT_TIMEOUT),
         voice=_voice_settings(get),
+        city=" ".join((get("NEON_CITY") or "").split()),
     )
+
+
+def is_cloud_model(model: str) -> bool:
+    """True for Ollama's online models ("gpt-oss:120b-cloud", "qwen3-coder:cloud"), which Neon never uses."""
+    return re.search(r"(?:^|[:\-])cloud$", model.strip().lower()) is not None
 
 
 def _voice_settings(get: Callable[[str], str | None]) -> VoiceSettings:

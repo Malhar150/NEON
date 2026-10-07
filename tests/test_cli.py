@@ -57,7 +57,7 @@ def test_scripted_session(
         ],
     )
     assert code == 0
-    assert "NEON v0.4.0 (text mode)" in out
+    assert "NEON v0.5.0 (text mode)" in out
     assert "Model: mock (rule-based)" in out
     assert "Neon> It is Sunday, 4 October 2026, 18:30 local time" in out
     assert '  [skill] calculator {"expression": "(2 + 3) * 4"}' in out
@@ -65,7 +65,7 @@ def test_scripted_session(
     assert "Neon> Saved note #1: buy milk" in out
     assert "1. buy milk (added " in out
     assert '  [skill] web_search {"query": "python news"}  (failed)' in out
-    assert "Neon> Sorry, that didn't work: Web search isn't set up yet" in out
+    assert "Neon> Sorry, that didn't work: I couldn't search the web just now" in out  # no internet in tests
     assert "Conversation history cleared. Your notes are kept." in out
     assert out.rstrip().endswith("Goodbye.")
     assert "never read" not in out
@@ -152,7 +152,7 @@ def test_unreachable_ollama_gives_a_clear_message(
     monkeypatch.setattr(cli, "create_provider", offline_ollama)
     code, out, err = run_cli(monkeypatch, capsys, tmp_path, ["hello", "/exit"], "--provider", "ollama")
     assert code == 0
-    assert "Model: ollama (llama3.2)" in out
+    assert "Model: ollama (qwen3:4b)" in out
     assert "Warning: Can't reach Ollama at http://127.0.0.1:11434" in out
     assert "Neon> Can't reach Ollama at http://127.0.0.1:11434" in out
     assert "NEON_PROVIDER=mock" in out
@@ -239,7 +239,7 @@ def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as info:
         cli.main(["--version"])
     assert info.value.code == 0
-    assert "NEON 0.4.0" in capsys.readouterr().out
+    assert "NEON 0.5.0" in capsys.readouterr().out
 
 
 def test_cli_as_a_subprocess(tmp_path: Path) -> None:
@@ -268,7 +268,7 @@ def test_cli_as_a_subprocess(tmp_path: Path) -> None:
     assert "Traceback" not in completed.stdout + completed.stderr
     assert completed.stderr == ""  # the log goes to the file, not the terminal
     saved = (tmp_path / "data" / "neon.log").read_text(encoding="utf-8")
-    assert "NEON 0.4.0 started" in saved and "Mode: text | provider mock" in saved
+    assert "NEON 0.5.0 started" in saved and "Mode: text | provider mock" in saved
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="on Windows this would really open Notepad")

@@ -19,6 +19,7 @@ from neon.core import build_agent
 from neon.gui import wording
 from neon.gui.assistant import Assistant
 from neon.llm import LLMProvider, create_provider
+from neon.reminders import book_for
 from neon.voice import VoiceSession, create_voice_session
 from neon.voice.tts import TextToSpeech, create_tts
 
@@ -104,7 +105,13 @@ def run_gui(
         return 1
 
     try:
-        assistant = Assistant(agent, tts=tts, load_voice=load_voice, voice_problem=voice_problem)
+        assistant = Assistant(
+            agent,
+            tts=tts,
+            load_voice=load_voice,
+            voice_problem=voice_problem,
+            reminder_book=book_for(settings.data_dir),
+        )
         return _run_window(tk, window_class, assistant, debug=debug, on_open=on_open)
     finally:
         agent.provider.close()

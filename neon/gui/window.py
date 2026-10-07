@@ -262,6 +262,9 @@ class NeonWindow:
         self.question_bar.show(assistant.question)
         self.mic.show(assistant.mic_mode)
         self.mic.tooltip.update_text()
+        subtitle = assistant.agent.provider.describe()  # changes if Neon falls back to another model
+        if self.subtitle_label.cget("text") != subtitle:
+            self.subtitle_label.configure(text=subtitle)
 
     def refresh_status(self) -> None:
         assistant = self.assistant

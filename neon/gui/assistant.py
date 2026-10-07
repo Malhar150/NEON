@@ -11,6 +11,11 @@ They post small events that :meth:`Assistant.process_events` applies on the
 window's own thread, so the window never freezes and nothing is changed from
 two threads at once. Tests drive the same class without any display.
 
+Reminders, timers and alarms go off on the reminder scheduler's thread, which
+calls :meth:`Assistant.notify_reminder`: that posts the message to the chat
+(as an event, like everything else) and plays a sound and reads it aloud on
+its own worker, one reply at a time.
+
 Skills that change something big (closing an app, shutting down) ask a yes/no
 question first. The question appears in the chat with Yes and No buttons
 (:attr:`Assistant.question`), is read aloud, and, when the request was
@@ -33,7 +38,10 @@ from neon.gui import wording
 from neon.gui.recording import MicrophoneSwitch, NotifyingSTT
 from neon.gui.states import IDLE, LISTENING, SPEAKING, THINKING, StateMachine
 from neon.gui.worker import BackgroundWorker, Worker
+from neon.llm import Notice
 from neon.logs import current_log_file, details_hint
+from neon.reminders import Reminder, ReminderBook, ReminderScheduler
+from neon.reminders.sound import play_chime
 from neon.voice import VoiceDependencyError, VoiceSession
 from neon.voice.errors import MISSING_EXTRA_MESSAGE
 from neon.voice.session import HEARD_PREFIX, LISTENING as LISTENING_LINE, NO_WORDS
@@ -143,6 +151,8 @@ class Assistant:
         make_worker: WorkerFactory = BackgroundWorker,
         clock: Callable[[], float] = time.monotonic,
         question_seconds: float = QUESTION_SECONDS,
+        reminder_book: ReminderBook | None = None,
+        chime: Callable[[], None] = play_chime,
     ) -> None:
         self.agent = agent
         self.tts = tts if tts is not None else SilentSpeech()
@@ -172,6 +182,13 @@ class Assistant:
         self._events: queue.SimpleQueue[Event] = queue.SimpleQueue()
         self._turns = make_worker("neon-turns")
         self._loader = make_worker("neon-voice")
+        self._alerts = make_worker("neon-alerts")  # reminder sounds and speech
+        self._speech = threading.Lock()  # one reply (or reminder) is read aloud at a time
+        self._chime = chime
+        #: Makes reminders go off while the window is open (started by :meth:`start`).
+        self.reminders = (
+            ReminderScheduler(reminder_book, self.notify_reminder) if reminder_book is not None else None
+        )
         self._pending = 0  # turns submitted and not yet finished
         self._detail = ""  # replaces the state's usual status text
         self._notice: tuple[str, str] | None = None  # (text, tone) for the idle status line
@@ -291,6 +308,8 @@ class Assistant:
         self._submit(self._check_model)
         if self._load_voice is not None:
             self._loader.submit(self._prepare_voice)
+        if self.reminders is not None:
+            self.reminders.start()  # late reminders go off straight away
 
     def send_text(self, text: str) -> bool:
         """Send a typed message (or run a /command). Returns False when there was nothing to send."""
@@ -390,6 +409,13 @@ class Assistant:
         self._post(lambda: self._question_done(question))
         return question.answer is True
 
+    def notify_reminder(self, message: str, reminder: Reminder | None = None) -> None:
+        """A reminder went off (called on the scheduler's thread): show it, play a sound and say it."""
+        if self._closed:
+            return
+        self._post(lambda: self._show_reminder(message))
+        self._alerts.submit(lambda: self._ring(message))
+
     def report_error(self, text: str) -> None:
         """Show a problem in the chat and the status line (for the window's own errors)."""
         self._error(text)
@@ -419,8 +445,11 @@ class Assistant:
             self.question.resolve(False)
         if self._switch is not None:
             self._switch.stop()
+        if self.reminders is not None:
+            self.reminders.stop()
         self._turns.stop()
         self._loader.stop()
+        self._alerts.stop()
 
     # -- commands ---------------------------------------------------------------
 
@@ -473,7 +502,10 @@ class Assistant:
 
     def _check_model(self) -> None:
         for warning in self.agent.provider.health_check():
-            self._post(lambda warning=warning: self._error(warning))
+            if isinstance(warning, Notice):  # a tip, such as using llama3.2 until qwen3:4b is downloaded
+                self._post(lambda warning=warning: self._info(warning))
+            else:
+                self._post(lambda warning=warning: self._error(warning))
 
     def _answer(self, text: str, *, spoken: bool = False) -> None:
         self._post(lambda: self._go(THINKING, ""))
@@ -487,9 +519,21 @@ class Assistant:
                 self._speak(spoken)
         self._post(lambda: self._go(IDLE))
 
+    def _ring(self, message: str) -> None:
+        """Play the reminder sound and read the reminder aloud (on the alerts worker)."""
+        try:
+            self._chime()
+        except Exception:  # noqa: BLE001 - the message is shown anyway
+            log.debug("Could not play the reminder sound", exc_info=True)
+        if self.speaking:
+            spoken = speakable_text(message)
+            if spoken:
+                self._speak(spoken)
+
     def _speak(self, text: str) -> None:
         try:
-            self.tts.speak(text)
+            with self._speech:
+                self.tts.speak(text)
         except Exception as exc:  # noqa: BLE001 - VoiceError, or a broken voice
             log.warning("Speaking failed", exc_info=True)
             self.speaking = False
@@ -617,6 +661,10 @@ class Assistant:
             self._add(NEON, result.reply)
         else:
             self._error(result.reply)
+
+    def _show_reminder(self, message: str) -> None:
+        self._add(NEON, message)
+        self._show_flash(wording.short_status(message), TONE_INFO)
 
     def _info(self, text: str) -> None:
         self._add(INFO, text)

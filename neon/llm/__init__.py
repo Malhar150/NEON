@@ -9,6 +9,7 @@ from neon.llm.base import (
     LLMProvider,
     LLMResponse,
     Message,
+    Notice,
     ToolCall,
     ToolSchema,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "LLMResponse",
     "Message",
     "MockProvider",
+    "Notice",
     "OllamaProvider",
     "ToolCall",
     "ToolSchema",
