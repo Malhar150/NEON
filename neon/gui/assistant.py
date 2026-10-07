@@ -24,6 +24,7 @@ spoken, Neon listens for the answer too. Nothing is done without a yes.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import queue
@@ -502,10 +503,9 @@ class Assistant:
 
     def _check_model(self) -> None:
         for warning in self.agent.provider.health_check():
-            if isinstance(warning, Notice):  # a tip, such as using llama3.2 until qwen3:4b is downloaded
-                self._post(lambda warning=warning: self._info(warning))
-            else:
-                self._post(lambda warning=warning: self._error(warning))
+            # A Notice is a tip (using llama3.2 until qwen3:4b is downloaded); anything else is a problem.
+            show = self._info if isinstance(warning, Notice) else self._error
+            self._post(functools.partial(show, warning))
 
     def _answer(self, text: str, *, spoken: bool = False) -> None:
         self._post(lambda: self._go(THINKING, ""))

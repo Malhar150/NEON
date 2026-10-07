@@ -60,7 +60,8 @@ ROUTED: list[tuple[str, Command]] = [
      Command("set_reminder", {"text": "drink water", "when": "in twenty minutes"})),
     ("remind me at 6pm to call mom", Command("set_reminder", {"text": "call mom", "when": "at 6pm"})),
     ("remind me to call mom at 6pm", Command("set_reminder", {"text": "call mom", "when": "at 6pm"})),
-    ("remind me to drink water in 20 minutes", Command("set_reminder", {"text": "drink water", "when": "in 20 minutes"})),
+    ("remind me to drink water in 20 minutes",
+     Command("set_reminder", {"text": "drink water", "when": "in 20 minutes"})),
     ("remind me to look at the stars in five minutes",
      Command("set_reminder", {"text": "look at the stars", "when": "in five minutes"})),
     ("remind me tomorrow at 9am to pay the rent",
@@ -70,7 +71,8 @@ ROUTED: list[tuple[str, Command]] = [
     # timers
     ("set a timer for 5 minutes", Command("set_timer", {"duration": "5 minutes"})),
     ("set a timer for five minutes", Command("set_timer", {"duration": "five minutes"})),
-    ("set a timer for ten minutes for the pasta", Command("set_timer", {"duration": "ten minutes", "label": "the pasta"})),
+    ("set a timer for ten minutes for the pasta",
+     Command("set_timer", {"duration": "ten minutes", "label": "the pasta"})),
     ("start a 10-minute timer", Command("set_timer", {"duration": "10-minute"})),
     ("set a 5 minute timer", Command("set_timer", {"duration": "5 minute"})),
     ("timer for 3 minutes", Command("set_timer", {"duration": "3 minutes"})),
@@ -189,7 +191,8 @@ def test_weather_without_internet_says_so(tmp_path: Path) -> None:
 
 
 def test_web_search_then_the_model_answers_from_the_results(tmp_path: Path, search_results: None) -> None:
-    agent, provider = agent_with(tmp_path, ["<think>Look at result 1.</think>Python 3.14 came out on 7 October 2025 (python.org)."])
+    answer = "<think>Look at result 1.</think>Python 3.14 came out on 7 October 2025 (python.org)."
+    agent, provider = agent_with(tmp_path, [answer])
     result = agent.chat("search the web for python 3.14 release date")
     assert result.reply == "Python 3.14 came out on 7 October 2025 (python.org)."
     assert result.routed and result.steps == 1 and not result.corrected

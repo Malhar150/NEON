@@ -110,7 +110,9 @@ def set_reminder(text: str, when: str, context: SkillContext) -> str:
 def set_timer(duration: str, context: SkillContext, label: str = "") -> str:
     length = parse_duration(re.sub(r"^\s*(?:in|for)\s+", "", duration, flags=re.IGNORECASE))
     if length is None:
-        raise SkillError(f'I couldn\'t understand "{duration.strip()}" as a length of time. Try, for example: 5 minutes.')
+        raise SkillError(
+            f'I couldn\'t understand "{duration.strip()}" as a length of time. Try, for example: 5 minutes.'
+        )
     if length > timedelta(days=1):
         raise SkillError("A timer can run for up to 24 hours. For longer, ask me for a reminder.")
     current = now()
@@ -208,7 +210,10 @@ def cancel_reminder(which: str, context: SkillContext, kind: str = "any") -> str
 
     if set(words) & _ALL_WORDS:
         targets = items
-        question = f"Cancel all {len(items)} {noun}?" if len(items) > 1 else f"Cancel your only one ({name(items[0], current)})?"
+        if len(items) > 1:
+            question = f"Cancel all {len(items)} {noun}?"
+        else:
+            question = f"Cancel your only one ({name(items[0], current)})?"
         answer = context.confirm(question)
         if answer is None:
             raise SkillError(

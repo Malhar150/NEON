@@ -115,7 +115,8 @@ def test_unknown_place(registry: SkillRegistry, open_meteo: FakeOpenMeteo) -> No
     open_meteo.places = []
     result = registry.execute("get_weather", {"place": "Atlantis"})
     assert result.output == (
-        "Error: I couldn't find a place called \"Atlantis\". Try the name of a city or town, for example: weather in Pune."
+        "Error: I couldn't find a place called \"Atlantis\". "
+        "Try the name of a city or town, for example: weather in Pune."
     )
 
 

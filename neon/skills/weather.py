@@ -84,7 +84,8 @@ def get_weather(context: SkillContext, place: str = "", day: str = "today") -> s
         found = find_place(place)
         if found is None:
             raise SkillError(
-                f'I couldn\'t find a place called "{place}". Try the name of a city or town, for example: weather in Pune.'
+                f'I couldn\'t find a place called "{place}". '
+                "Try the name of a city or town, for example: weather in Pune."
             )
         forecast = fetch_json(_forecast_url(found["latitude"], found["longitude"]))
         return describe_weather(_place_name(found), forecast, day)

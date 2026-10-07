@@ -92,7 +92,11 @@ def parse_duration(text: str) -> timedelta | None:
     s = re.sub(r"\b(?:an?|one)\s+(?=(?:" + _UNIT_RE + r")\b)", "1 ", s)
     # "1 and a half hours", "an hour and a half"
     s = re.sub(r"\b(\d+)\s+and\s+a\s+half\s+(" + _UNIT_RE + r")\b", lambda m: f"{m.group(1)}.5 {m.group(2)}", s)
-    s = re.sub(r"\b(\d+(?:\.\d+)?)\s*(" + _UNIT_RE + r")\s+and\s+a\s+half\b", lambda m: f"{float(m.group(1)) + 0.5:g} {m.group(2)}", s)
+    s = re.sub(
+        r"\b(\d+(?:\.\d+)?)\s*(" + _UNIT_RE + r")\s+and\s+a\s+half\b",
+        lambda m: f"{float(m.group(1)) + 0.5:g} {m.group(2)}",
+        s,
+    )
     s = re.sub(r"(\d)(?=[a-z])", r"\1 ", s)
     if not s:
         return None
@@ -155,6 +159,7 @@ def parse_clock(text: str, current: datetime) -> datetime | None:
 
     s = re.sub(r"^(?:at|by|for|around|about|on)\s+", "", s).strip()
     s = re.sub(r"\s+(?:at|on)$", "", s).strip()
+    ampm: str | None
     if s in ("noon", "midday", "12 noon"):
         hour, minute, ampm = 12, 0, "pm"
     elif s in ("midnight", "12 midnight"):

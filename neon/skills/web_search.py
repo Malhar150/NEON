@@ -87,7 +87,7 @@ def web_search(query: str) -> str:
         results = run_search(query)
     except SearchUnavailable as exc:
         raise SkillError(str(exc)) from None
-    lines = []
+    lines: list[str] = []
     for item in results[:MAX_RESULTS]:
         if not isinstance(item, dict):
             continue

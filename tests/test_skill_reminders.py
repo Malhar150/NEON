@@ -69,7 +69,9 @@ def test_set_reminder_at_a_time(registry: SkillRegistry, data_dir: Path) -> None
         ({"text": "x" * 301, "when": "in 1 minute"}, "That's too long for a reminder"),
     ],
 )
-def test_set_reminder_problems(registry: SkillRegistry, data_dir: Path, arguments: dict[str, str], message: str) -> None:
+def test_set_reminder_problems(
+    registry: SkillRegistry, data_dir: Path, arguments: dict[str, str], message: str
+) -> None:
     result = registry.execute("set_reminder", arguments)
     assert not result.ok
     assert result.output.startswith(f"Error: {message}")
@@ -80,9 +82,12 @@ def test_set_timer(registry: SkillRegistry, data_dir: Path) -> None:
     result = registry.execute("set_timer", {"duration": "five minutes"})
     assert result.output == f"Timer set for 5 minutes. It goes off at 6:35 PM. {ONLY_WHILE_OPEN}"
     result = registry.execute("set_timer", {"duration": "for 1 hour and a half", "label": "the pasta"})
-    assert result.output == f"Timer set for 1 hour and 30 minutes (the pasta). It goes off at 8:00 PM. {ONLY_WHILE_OPEN}"
+    assert result.output == (
+        f"Timer set for 1 hour and 30 minutes (the pasta). It goes off at 8:00 PM. {ONLY_WHILE_OPEN}"
+    )
     items = ReminderBook(data_dir / "reminders.json").all()
-    assert [(item.kind, item.seconds, item.text) for item in items] == [("timer", 300, ""), ("timer", 5400, "the pasta")]
+    kinds = [(item.kind, item.seconds, item.text) for item in items]
+    assert kinds == [("timer", 300, ""), ("timer", 5400, "the pasta")]
 
 
 def test_set_timer_problems(registry: SkillRegistry) -> None:

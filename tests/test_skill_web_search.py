@@ -19,7 +19,11 @@ RESULTS = [
         "href": "https://www.python.org/downloads/release/python-3140/",
         "body": "Python 3.14.0 is the newest major release of the Python programming language.",
     },
-    {"title": "What's new in Python 3.14", "href": "https://docs.python.org/3/whatsnew/3.14.html", "body": "  An  overview. "},
+    {
+        "title": "What's new in Python 3.14",
+        "href": "https://docs.python.org/3/whatsnew/3.14.html",
+        "body": "  An  overview. ",
+    },
     {"title": "", "href": "https://example.com/empty", "body": ""},  # nothing to show: skipped
     "not a result",
 ]
