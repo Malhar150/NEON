@@ -402,7 +402,8 @@ def test_voice_check_command(
     assert err == ""
     lines = out.splitlines()
     assert lines[0] == "NEON voice check"
-    assert [line[:4] for line in lines if line[:4] in ("PASS", "FAIL", "SKIP")] == ["PASS"] * 6
+    assert [line[:4] for line in lines if line[:4] in ("PASS", "FAIL", "SKIP")] == ["PASS"] * 6 + ["SKIP"]
+    assert "SKIP  Language model (NEON_PROVIDER=mock uses the offline mock provider)" in lines
     assert "PASS  Microphones: 1 found" in lines
     assert "      1: Microphone Array (Realtek(R) Au (default)" in lines
     assert 'PASS  Heard: "Testing one two three."' in lines

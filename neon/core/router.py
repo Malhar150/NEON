@@ -138,11 +138,12 @@ _ASK = (
 _DAY = r"(?:today|tonight|now|right\s+now|tomorrow|this\s+(?:morning|afternoon|evening))"
 _WEATHER = r"(?:weather(?:\s+forecast|\s+report)?|forecast|temperature)"
 _PLACE = r"(?P<place>[^?]+?)"
-#: First words that make "<X> weather" something other than a place ("open weather", "nice weather").
+#: Words that make "<X> weather" something other than a place ("open weather", "I love rainy weather").
 _NOT_A_PLACE = frozenset(
     {"what", "whats", "how", "hows", "the", "open", "close", "launch", "check", "get", "show", "tell", "search",
      "google", "find", "look", "play", "good", "bad", "nice", "great", "lovely", "awful", "today", "tomorrow",
-     "my", "your", "this", "that", "is", "it", "any"}
+     "my", "your", "our", "this", "that", "is", "it", "any", "i", "we", "you", "they", "love", "like", "hate",
+     "such", "so", "very", "really", "hot", "cold", "rainy", "sunny", "windy", "cloudy", "crazy"}
 )  # fmt: skip
 
 
@@ -159,7 +160,7 @@ def _weather(match: re.Match[str]) -> Command | None:
     place = (groups.get("place") or "").strip().strip("\"'").strip()
     if place:
         words = place.lower().replace("'", "").split()
-        if len(words) > 5 or words[0] in _NOT_A_PLACE or _NOT_A_NAME.search(place) or re.search(r"\d", place):
+        if len(words) > 5 or set(words) & _NOT_A_PLACE or _NOT_A_NAME.search(place) or re.search(r"\d", place):
             return None
     days = " ".join(filter(None, (groups.get("d1"), groups.get("d2")))).lower()
     arguments: dict[str, Any] = {"day": "tomorrow" if "tomorrow" in days else "today"}

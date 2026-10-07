@@ -104,6 +104,10 @@ def test_parse_text_response_tool_call() -> None:
 def test_thinking_is_removed() -> None:
     assert strip_thinking("<think>pondering...</think>Hello") == "Hello"
     assert strip_thinking("Hi <think>unfinished") == "Hi "
+    assert strip_thinking("<think>\n\n</think>\n\nHello").strip() == "Hello"  # qwen3 with thinking off
+    assert strip_thinking("I should greet them.</think>Hello") == "Hello"  # the opening tag was lost
+    assert strip_thinking("<Think>a</Think>b<think>c</think>d") == "bd"
+    assert strip_thinking("No thinking here.") == "No thinking here."
     response = parse_text_response(
         '<think>I should call a tool</think>{"name": "get_datetime", "arguments": {}}', KNOWN
     )

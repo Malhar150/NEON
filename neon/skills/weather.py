@@ -101,9 +101,9 @@ def clean_place(place: str) -> str:
     text = " ".join(place.replace("’", "'").split()).strip(" .,!?")
     text = re.sub(r"^(?:in|at|for)\s+", "", text, flags=re.IGNORECASE)
     text = re.sub(r"^(?:the\s+)?(?:city|town)\s+of\s+", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s+(?:city|town)$", "", text, flags=re.IGNORECASE) if len(text.split()) > 1 else text
-    if text.lower() in ("", "here", "my city", "my town", "my area", "my place", "home", "outside", "today", "tomorrow"):
+    if re.fullmatch(r"(?:here|home|outside|today|tomorrow|my\s+(?:city|town|area|place))?", text, re.IGNORECASE):
         return ""
+    text = re.sub(r"\s+(?:city|town)$", "", text, flags=re.IGNORECASE) if len(text.split()) > 1 else text
     return text[:100]
 
 

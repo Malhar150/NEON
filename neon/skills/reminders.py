@@ -235,7 +235,9 @@ def cancel_reminder(which: str, context: SkillContext, kind: str = "any") -> str
     if not removed:
         raise SkillError("It had already gone off, so there was nothing to cancel.")
     if len(removed) == 1:
-        return f"Cancelled the {removed[0].kind}: {name(removed[0], current)}."
+        if removed[0].kind == REMINDER:
+            return f"Cancelled the reminder: {name(removed[0], current)}."
+        return f"Cancelled the {name(removed[0], current)}."
     return f"Cancelled all {len(removed)} {noun}."
 
 

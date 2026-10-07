@@ -248,3 +248,24 @@ def test_build_agent_wires_everything(tmp_path: Path) -> None:
 
     custom = MockProvider(["hi"])
     assert build_agent(settings, provider=custom).provider is custom
+
+
+def test_thinking_text_is_never_the_reply(registry: SkillRegistry, memory: ConversationMemory) -> None:
+    agent = make_agent(
+        MockProvider(
+            [
+                LLMResponse(content="<think>Use the calculator.</think>", tool_calls=[ToolCall("calculator", {"expression": "6*7"})]),
+                "<think>It returned 42.</think>6 times 7 is 42.",
+            ]
+        ),
+        registry,
+        memory,
+    )
+    result = agent.chat("what is 6*7?")
+    assert result.reply == "6 times 7 is 42."
+    assert all("think" not in str(message.get("content")) for message in memory.messages)
+
+
+def test_a_reply_that_is_only_thinking_gets_the_fallback(registry: SkillRegistry, memory: ConversationMemory) -> None:
+    agent = make_agent(MockProvider(["<think>Hmm, what should I say?"]), registry, memory)
+    assert agent.chat("hi").reply == EMPTY_REPLY

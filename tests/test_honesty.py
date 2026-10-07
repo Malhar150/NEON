@@ -244,3 +244,62 @@ def test_plain_commands_are_answered_by_the_skill_itself(tmp_path: Path, fake_pc
     assert result.routed and result.reply == "Opened File Explorer."
     assert fake_pc.started == [r"C:\Windows\explorer.exe"]
     assert not result.corrected
+
+
+# -- reminders, timers and alarms (Stage 5) ------------------------------------------------------
+
+REMINDER_CLAIMS = [
+    "I've set a reminder for 6pm to call mom.",
+    "Sure! I set a timer for 5 minutes.",
+    "I have cancelled all your reminders.",
+    "Reminder set for 6pm.",
+    "Done! Your 5-minute timer has been started.",
+    "Your alarm for 7am is set.",
+    "All reminders have been cancelled.",
+    "OK, I'll remind you at 6pm to call mom.",
+    "I will remind you to drink water in 20 minutes.",
+    "Setting a timer for 5 minutes.",
+    "Let me set a reminder for you.",
+    "I'll start a 10 minute timer now.",
+]
+REMINDER_ANSWERS = [
+    "You have no reminders set.",
+    "No reminders are set.",
+    "There are no timers set right now.",
+    "What reminders are set?",
+    "Reminders only go off while Neon is open.",
+    "To set a reminder, say: remind me in 20 minutes to drink water.",
+    "I can't set alarms on your phone.",
+    "Is a timer set?",
+]
+
+
+@pytest.mark.parametrize("text", REMINDER_CLAIMS)
+def test_reminder_claims_are_recognized(text: str) -> None:
+    assert claims_action(text), text
+
+
+@pytest.mark.parametrize("text", REMINDER_ANSWERS)
+def test_reminder_answers_are_not_claims(text: str) -> None:
+    assert not claims_action(text), text
+
+
+def test_news_is_only_checked_for_first_person_claims() -> None:
+    news = "The new Mumbai metro line has been opened."
+    assert claims_action(news)
+    assert not claims_action(news, announcements=False)
+    assert claims_action("I've opened the metro website for you.", announcements=False)
+    assert claims_action(MADE_UP, announcements=False)  # "Let me try to open File Explorer for you"
+
+
+def test_malhars_case_after_a_search_that_worked(
+    agent_parts: tuple[SkillRegistry, ConversationMemory], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "neon.skills.web_search.run_search",
+        lambda query, max_results=5: [{"title": "File Explorer", "href": "https://support.microsoft.com", "body": "Press Win+E."}],
+    )
+    result, _ = chat(agent_parts, [ToolCall("web_search", {"query": "open file explorer"}), MADE_UP])
+    assert result.skill_calls[0].result.ok
+    assert result.corrected
+    assert result.reply == CANT_DO_THAT
