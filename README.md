@@ -11,6 +11,10 @@ computer. The window (`python cli.py --gui`) has a glowing orb that shows at a g
 Neon is idle, listening, thinking or speaking. On Windows, Neon also controls the PC: it opens
 and closes apps, opens folders and websites, changes the volume and brightness, controls the
 music, takes screenshots, and locks or shuts down the computer (see [PC control](#pc-control)).
+Neon also answers questions from the internet (free DuckDuckGo search and Open-Meteo weather, no
+accounts or keys), and keeps reminders, timers and alarms (see
+[Internet answers](#answers-from-the-internet) and [Reminders](#reminders-timers-and-alarms)).
+The default model is `qwen3:4b`, which is free and runs on your own computer.
 
 Built-in skills:
 
@@ -20,7 +24,18 @@ Built-in skills:
 | `calculator`   | Safe arithmetic (parsed with `ast`, never `eval()`)                  |
 | `add_note`     | Saves a note to `data/notes.json`                                    |
 | `list_notes`   | Lists your saved notes                                               |
-| `web_search`   | Not set up yet: says so plainly, and never pretends to have searched |
+| `web_search`   | Searches the internet (DuckDuckGo) and gives the top results with their sources |
+| `get_weather`  | The weather now, today and tomorrow for a city (Open-Meteo)          |
+
+Reminder skills (fully offline; they only go off while Neon is open):
+
+| Skill             | What it does                                                         |
+| ----------------- | -------------------------------------------------------------------- |
+| `set_reminder`    | "Remind me in 20 minutes to drink water", "remind me at 6pm to ..."  |
+| `set_timer`       | A countdown timer: "set a timer for 5 minutes"                       |
+| `set_alarm`       | An alarm at a time of day: "set an alarm for 7am"                    |
+| `list_reminders`  | Lists the reminders, timers and alarms still to come                 |
+| `cancel_reminder` | Cancels one ("cancel the water reminder"), or all of them after a yes |
 
 PC control skills (Windows only; anywhere else they say "PC control only works on Windows"):
 
@@ -71,14 +86,17 @@ flowchart LR
     llm --- mock["MockProvider<br/>offline rules and test scripts"]
     llm -- "reply, or tool call as JSON" --> agent
     agent -- "tool call" --> registry["neon.skills.SkillRegistry<br/>auto-discovered @skill plugins"]
-    registry --> skills["get_datetime, calculator,<br/>add_note, list_notes, web_search"]
+    registry --> skills["get_datetime, calculator, add_note, list_notes,<br/>web_search, get_weather, reminders and timers"]
     registry --> pcskills["PC skills: open_app, close_app, open_folder,<br/>open_website, search_in_browser, volume,<br/>media_control, brightness, take_screenshot,<br/>battery_status, power"]
     pcskills -. "Close Notepad? yes or no<br/>(terminal, window buttons or voice)" .-> user
     pcskills -- "checked arguments only" --> pc["neon.pc.System<br/>os.startfile, argument lists, ctypes,<br/>Neon's own PowerShell scripts"]
     pc --> windows([Windows])
     skills -- "result" --> agent
     pcskills -- "result" --> agent
-    skills <--> notes[("data/notes.json")]
+    skills <--> notes[("data/notes.json<br/>data/reminders.json")]
+    skills -- "search and weather" --> internet(["DuckDuckGo and Open-Meteo"])
+    notes -. "due reminders" .-> scheduler["neon.reminders scheduler<br/>while Neon is open"]
+    scheduler -. "Reminder: drink water." .-> user
     agent <--> memory[("neon.memory<br/>data/history.json")]
 ```
 
@@ -139,6 +157,11 @@ sequenceDiagram
   PowerShell scripts); `apps.py` finds, opens and closes apps, `places.py` opens folders,
   websites and searches, and `controls.py` handles the volume, media keys, brightness,
   screenshots, the battery and power. `mock.py` is a pretend Windows PC for the tests.
+- **`neon/reminders/`**: reminders, timers and alarms. `timeparse.py` understands times the
+  way people say them ("in twenty minutes", "at 6pm", "tomorrow at 9am"), `book.py` keeps them
+  in `data/reminders.json`, and `scheduler.py` is a background thread that makes them go off
+  while Neon is open (the window shows, chimes and says them; the terminal prints them, and
+  says them in voice mode).
 - **`cli.py`**: the terminal chat (text and voice), and `--gui` opens the window.
 
 ```text
@@ -152,6 +175,7 @@ NEON/
 │   ├── memory/            conversation history
 │   ├── skills/            registry + built-in skills (pc.py: the PC control skills)
 │   ├── pc/                PC control on Windows: apps, folders, sound, screen, power
+│   ├── reminders/         reminders, timers and alarms: times, saving, going off
 │   ├── voice/             microphone, silence detection, speech-to-text, speech output
 │   └── gui/               the window: orb, chat, push-to-talk
 ├── tests/                 pytest suite (no Ollama, network, microphone or speaker needed)
@@ -201,16 +225,20 @@ cp .env.example .env
    - **Windows / macOS**: download the installer from <https://ollama.com/download> and run it.
      Ollama then runs in the background (look for its icon in the tray or menu bar).
    - **Linux**: `curl -fsSL https://ollama.com/install.sh | sh`
-2. Download a small model that supports tool calling:
+2. Download the model (about 2.5 GB, once):
 
    ```bash
-   ollama pull llama3.2
+   ollama pull qwen3:4b
    ```
 
-   `llama3.2` (3B, about 2 GB) is the default and is quick on most laptops. For better
-   judgement about when to use a skill, try `qwen3:4b` (`ollama pull qwen3:4b`, then set
-   `NEON_MODEL=qwen3:4b` in `.env`); it is a little larger and slower.
-3. Check that it is there: `ollama list`
+   `qwen3:4b` is the default: it is free, runs on your computer, and is good at knowing when to
+   use a skill. Neon turns off its slow "thinking" step, and never shows or speaks its thinking
+   text. On a slow laptop you can use `llama3.2` instead (`ollama pull llama3.2`, then set
+   `NEON_MODEL=llama3.2` in `.env`). If `qwen3:4b` isn't downloaded yet but `llama3.2` is, Neon
+   uses `llama3.2` and tells you the command to get `qwen3:4b`. Neon never uses Ollama's online
+   ("-cloud") models.
+3. Check that it is there: `ollama list` (or run `python cli.py --voice-check`, whose last
+   line checks the model).
 
 ### 3. Chat with Neon
 
@@ -226,7 +254,7 @@ python cli.py --provider mock
 ```
 
 ```text
-NEON v0.4.0 (text mode)
+NEON v0.5.0 (text mode)
 Model: mock (rule-based) | Data folder: C:\Users\you\NEON\data
 Using the offline mock provider: replies are simple rule-based answers.
 Type /help for commands, /exit to quit.
@@ -582,6 +610,95 @@ sequenceDiagram
     A-->>U: Closed Notepad.
 ```
 
+## Answers from the internet
+
+Neon can look things up on the internet for free, with no account and no key:
+
+| Say or type                                          | What Neon does                                       |
+| ---------------------------------------------------- | ---------------------------------------------------- |
+| `weather in Mumbai`, `what's the weather tomorrow in Pune` | Says the weather now and today, or tomorrow's forecast |
+| `will it rain tomorrow in Pune`, `Pune weather`      | The same, with the chance of rain                    |
+| `what's the weather` (no city)                       | Uses `NEON_CITY` from `.env`, or asks which city     |
+| `search the web for python 3.14 release date`        | Searches DuckDuckGo and answers from the top results |
+| `look up IPL score online`                           | The same                                             |
+| `who won the match yesterday?`                       | The model decides to search by itself, then answers  |
+
+- **Weather** comes from [Open-Meteo](https://open-meteo.com) (temperatures in °C). These
+  phrases run at once, without the model. Put your city in `.env` (`NEON_CITY=Mumbai`) so
+  "what's the weather" works without naming it.
+- **Web search** uses the free `ddgs` package (DuckDuckGo). Neon gets the top 5 results (title,
+  a short snippet and the address) and the model answers from them and names the website. If the
+  model is not available, Neon shows the results themselves.
+- `search google for ...` and `play ... on youtube` still open your browser, as before.
+- **Limits:** both need the internet. Without it Neon says so in one plain sentence (for
+  example "I couldn't search the web just now ... Check that the computer is connected to the
+  internet"), and never makes up an answer.
+
+## Reminders, timers and alarms
+
+Reminders work fully offline and are saved in `data/reminders.json`, so they survive a restart.
+
+| Say or type                                            | What Neon does                                      |
+| ------------------------------------------------------ | --------------------------------------------------- |
+| `remind me in 20 minutes to drink water`               | Reminds you at that time                            |
+| `remind me at 6pm to call mom`, `remind me to call mom at 6pm` | The same, at a time of day                  |
+| `remind me tomorrow at 9am to pay the rent`            | Any day up to a year ahead                          |
+| `set a timer for 5 minutes`, `set a 10 minute timer`   | A countdown timer                                   |
+| `set an alarm for 7am`, `wake me up at 6:30`           | An alarm                                            |
+| `list my reminders`, `what reminders do I have`        | Lists everything still to come                      |
+| `cancel the water reminder`, `cancel the timer`        | Cancels that one                                    |
+| `cancel all reminders`                                 | Asks "Cancel all 3 reminders?" first, then cancels  |
+
+Number words work too ("in twenty minutes", "at six thirty pm"). When a reminder goes off, the
+window shows it in the chat, plays a short sound and reads it aloud; the terminal prints it (and
+says it in voice mode).
+
+**Reminders only go off while Neon is open.** Keep Neon running (and the computer awake) for
+them to ring. One that came due while Neon was closed goes off the next time you start Neon,
+saying that it is late ("Sorry, this one is late (it was due at 6:00 PM). Reminder: call mom.").
+
+## Update to Stage 5 on Windows
+
+Open PowerShell normally (Start menu, type `PowerShell`, press Enter), **not** as
+administrator. Then run these lines one at a time:
+
+```powershell
+cd $HOME\NEON
+```
+
+```powershell
+git pull
+```
+
+```powershell
+.venv\Scripts\python.exe -m pip install -e ".[voice]"
+```
+
+This also installs the web-search package (`ddgs`); everything is prebuilt for Windows.
+
+```powershell
+ollama pull qwen3:4b
+```
+
+Your `.env` may still say `NEON_MODEL=llama3.2` (the old default). To switch it to
+`qwen3:4b`, run this once in the NEON folder (or open `notepad .env` and change that line by
+hand):
+
+```powershell
+(Get-Content .env) -replace '^NEON_MODEL=.*', 'NEON_MODEL=qwen3:4b' | Set-Content .env
+```
+
+```powershell
+.venv\Scripts\python.exe cli.py --voice-check
+```
+
+Near the end, the check should say `PASS  Language model: qwen3:4b is downloaded and Ollama
+is running`. Then open Neon:
+
+```powershell
+.venv\Scripts\python.exe cli.py --gui
+```
+
 ## Configuration
 
 Settings come from `.env` (copy `.env.example`). Real environment variables override
@@ -591,11 +708,12 @@ settings never get committed.
 | Variable         | Default                  | Meaning                                                    |
 | ---------------- | ------------------------ | ---------------------------------------------------------- |
 | `NEON_PROVIDER`  | `ollama`                 | `ollama` for a real model, `mock` for the offline stand-in |
-| `NEON_MODEL`     | `llama3.2`               | Ollama model name (must be pulled first)                   |
+| `NEON_MODEL`     | `qwen3:4b`               | Ollama model name (must be pulled first; no "-cloud" models) |
 | `OLLAMA_HOST`    | `http://127.0.0.1:11434` | Where Ollama listens                                       |
 | `OLLAMA_TIMEOUT` | `120`                    | Seconds to wait for an answer (the first can be slow)      |
 | `NEON_DATA_DIR`  | `data`                   | Notes and history; relative to the `.env` file's folder    |
 | `NEON_MAX_STEPS` | `6`                      | Max model calls per message (guards against tool loops)    |
+| `NEON_CITY`      | (blank)                  | Your city for "what's the weather"; blank means Neon asks  |
 
 Voice settings (all optional):
 
@@ -620,6 +738,9 @@ python -m pytest
 The suite uses `MockProvider` and a fake Ollama server (`httpx.MockTransport`), so it
 needs neither Ollama nor network access. It covers the agent loop, every skill, skill
 auto-registration, memory persistence, config loading, the Ollama provider and the CLI.
+Web search and the weather are tested with a fake DuckDuckGo and a fake Open-Meteo, and every
+test runs as if the internet were down unless it gives its own fake answers. Reminders are
+tested with a fake clock, so no test waits for one to go off.
 
 Voice is tested with generated audio (tones, silence and noise played through a
 `FakeMicrophone`), `MockSTT` and `MockTTS`, so no microphone, speaker or speech model is
@@ -708,7 +829,16 @@ The rules:
   with the name from `NEON_MODEL`.
 - **The first answer is slow or times out**: the model is loading into memory. Wait and try
   again, or raise `OLLAMA_TIMEOUT`.
-- **The model ignores skills or calls the wrong one**: small models vary; try `qwen3:4b`.
+- **"The model qwen3:4b isn't downloaded yet"**: run `ollama pull qwen3:4b`. Until then Neon
+  uses `llama3.2` if you have it.
+- **The model ignores skills or calls the wrong one**: small models vary; make sure you use
+  `qwen3:4b` (the default).
+- **"I couldn't search the web just now" / "I couldn't get the weather"**: the computer is not
+  connected to the internet, or the site is busy. Check the connection and try again in a minute.
+- **"Which city should I check?"**: name the city ("weather in Mumbai"), or put
+  `NEON_CITY=Mumbai` in `.env`.
+- **A reminder didn't go off**: reminders only go off while Neon is open. If Neon was closed, it
+  goes off (marked late) the next time you start Neon.
 - **Something looks wrong**: run `python cli.py --debug` for detailed logs.
 
 Voice:
@@ -766,8 +896,9 @@ PC control:
 
 ## Your data
 
-Notes live in `data/notes.json` and the conversation history in `data/history.json`
-(both ignored by git). `data/neon.log` records problems in full (tracebacks, the microphone in
+Notes live in `data/notes.json`, reminders in `data/reminders.json` and the conversation
+history in `data/history.json` (all ignored by git). Web searches and weather requests go to
+DuckDuckGo and Open-Meteo; nothing else leaves your computer. `data/neon.log` records problems in full (tracebacks, the microphone in
 use and its sound levels) so you can send it in; it never holds recordings, and it is kept
 under about 2 MB. Downloaded speech models are kept in `data/models`; delete that
 folder to free the space. Recordings are never saved: audio stays in memory only until it
@@ -778,4 +909,4 @@ has been turned into text. Screenshots are saved in `Pictures\Screenshots` (or i
 ## Roadmap
 
 A wake word, a global hotkey for the window, more PC control (switching windows, typing
-text), and a real web-search provider.
+text), and reminders that repeat (every day, every week).
