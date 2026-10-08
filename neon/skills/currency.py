@@ -28,10 +28,7 @@ log = logging.getLogger(__name__)
 FRANKFURTER_URL = "https://api.frankfurter.app/latest"
 OPEN_ER_API_URL = "https://open.er-api.com/v6/latest"
 
-NO_INTERNET = (
-    "I couldn't get today's exchange rate because I couldn't reach the exchange rate service. "
-    "Check that the computer is connected to the internet, then try again."
-)
+NO_INTERNET = "I couldn't reach the exchange rate service, so please check the internet and try again."
 
 
 @dataclass(frozen=True)

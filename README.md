@@ -894,8 +894,8 @@ The rules:
   connected to the internet, or the site is busy. Check the connection and try again in a minute.
 - **"Which city should I check?"**: name the city ("weather in Mumbai"), or put
   `NEON_CITY=Mumbai` in `.env`.
-- **"I couldn't work out the distance" / "I couldn't check Wikipedia" / "I couldn't get today's
-  exchange rate"**: the computer is not connected to the internet, or that service is busy.
+- **"I couldn't reach the map service" / "I couldn't reach Wikipedia" / "I couldn't reach the
+  exchange rate service"**: the computer is not connected to the internet, or that service is busy.
   Check the connection and try again in a minute. Unit conversions work without the internet.
 - **The distance is for the wrong place**: Neon names the place it used. Add the state or
   country, for example `distance between Paris, France and London`.

@@ -25,10 +25,7 @@ SEARCH_URL = "https://en.wikipedia.org/w/rest.php/v1/search/page"
 WIKIDATA_URL = "https://www.wikidata.org/w/api.php"
 MAX_SUMMARY_CHARS = 700
 
-NO_INTERNET = (
-    "I couldn't check Wikipedia because I couldn't reach it. "
-    "Check that the computer is connected to the internet, then try again."
-)
+NO_INTERNET = "I couldn't reach Wikipedia to check that, so please check the internet and try again."
 #: Wikidata properties: population (P1082) with its date (P585), and capital (P36).
 POPULATION, CAPITAL, POINT_IN_TIME = "P1082", "P36", "P585"
 

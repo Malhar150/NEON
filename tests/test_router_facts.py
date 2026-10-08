@@ -316,3 +316,16 @@ def test_voice_mode_keeps_replies_short(tmp_path: Path) -> None:
     agent = build_agent(Settings(provider="mock", data_dir=tmp_path / "data"), provider=provider, voice=True)
     assert agent.system_prompt.endswith(VOICE_PROMPT_ADDITION)
     assert "one to three sentences" in agent.system_prompt
+
+
+@pytest.mark.parametrize("message", [distance_skill.NO_INTERNET, currency_skill.NO_INTERNET, wikipedia_skill.NO_INTERNET])
+def test_no_internet_is_one_plain_sentence(message: str) -> None:
+    assert message.count(".") == 1 and message.endswith(".")
+    assert "internet" in message
+
+
+def test_the_offline_mock_names_the_new_abilities(tmp_path: Path) -> None:
+    agent = build_agent(Settings(provider="mock", data_dir=tmp_path / "data"))
+    reply = agent.chat("hello").reply
+    for example in ("distance between Mumbai and Pune", "convert 5 km to miles", "100 usd to inr", "capital of France"):
+        assert example in reply

@@ -176,6 +176,14 @@ def _capabilities(available: set[str]) -> str:
         examples.append("'search for python news'")
     if "get_weather" in available:
         examples.append("'weather in Mumbai'")
+    if "get_distance" in available:
+        examples.append("'distance between Mumbai and Pune'")
+    if "convert_units" in available:
+        examples.append("'convert 5 km to miles'")
+    if "convert_currency" in available:
+        examples.append("'100 usd to inr'")
+    if "wikipedia" in available:
+        examples.append("'capital of France'")
     if "set_reminder" in available:
         examples.append("'remind me in 10 minutes to stretch'")
     if "set_timer" in available:

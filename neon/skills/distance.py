@@ -26,10 +26,7 @@ ROAD_TIMEOUT_SECONDS = 6.0
 EARTH_RADIUS_KM = 6371.0088
 KM_PER_MILE = 1.609344
 
-NO_INTERNET = (
-    "I couldn't work out the distance because I couldn't reach the map service. "
-    "Check that the computer is connected to the internet, then try again."
-)
+NO_INTERNET = "I couldn't reach the map service to work out the distance, so please check the internet and try again."
 ASK_HOME = (
     'Which place do you mean by "here"? Name it, for example: distance between Mumbai and Pune. '
     "To skip this question next time, put your city in .env, for example: NEON_CITY=Mumbai"
