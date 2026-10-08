@@ -15,6 +15,7 @@ import pytest
 
 from neon.pc import system as pc_system
 from neon.pc.mock import FakeWindows
+from neon.skills import _http as http_helper
 from neon.skills import weather as weather_skill
 from neon.skills import web_search as web_search_skill
 from neon.skills.registry import SkillContext, SkillRegistry, discover_skills
@@ -60,7 +61,7 @@ def _no_real_pc() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_internet(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Web search and the weather never use the real internet in tests: they act as if it were down."""
+    """Web search, the weather, maps, Wikipedia and exchange rates never use the real internet in tests."""
 
     def no_search(query: str, max_results: int = 5) -> list[dict[str, str]]:
         raise web_search_skill.SearchUnavailable(web_search_skill.NO_INTERNET)
@@ -68,8 +69,13 @@ def _no_internet(monkeypatch: pytest.MonkeyPatch) -> None:
     def no_weather(url: str, timeout: float = 10.0) -> object:
         raise weather_skill.WeatherUnavailable("no internet in tests")
 
+    def no_service(url: str, timeout: float = 8.0) -> object:
+        raise http_helper.Unavailable("no internet in tests")
+
     monkeypatch.setattr(web_search_skill, "run_search", no_search)
     monkeypatch.setattr(weather_skill, "fetch_json", no_weather)
+    # Distances (road routes), Wikipedia and exchange rates.
+    monkeypatch.setattr(http_helper, "get_json", no_service)
 
 
 @pytest.fixture

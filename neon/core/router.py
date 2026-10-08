@@ -22,6 +22,11 @@ from typing import Any, Callable
 
 from neon.pc.places import folder_key, looks_like_address, looks_like_path, site_key
 from neon.reminders.timeparse import TimeError, now, parse_clock, parse_duration, parse_when
+from neon.skills.currency import is_known_currency
+from neon.skills.distance import NOT_PLACES
+from neon.skills.units import NUMBER_WORDS as AMOUNT_WORDS
+from neon.skills.units import find_unit, parse_amount
+from neon.skills.weather import clean_place as weather_clean_place
 
 #: The most words an app, folder or site name may have ("open X").
 MAX_NAME_WORDS = 6
@@ -167,6 +172,192 @@ def _weather(match: re.Match[str]) -> Command | None:
     if place:
         arguments["place"] = place
     return Command("get_weather", arguments)
+
+
+# -- distances, conversions and facts --------------------------------------------------------------
+# Real answers instead of the model's guesses: the skills ask free services (or, for units, work
+# it out on the computer). Anything that doesn't clearly fit goes to the model, which can call the
+# same skills itself.
+
+#: Words that make "<X>" something other than a place name ("how far is it from me to you").
+_NOT_A_PLACE_WORD = frozenset(
+    {"me", "my", "you", "your", "us", "our", "i", "it", "this", "that", "there", "them", "him", "her", "we",
+     "they", "he", "she", "a", "an", "point", "points"}
+)  # fmt: skip
+_TRIP_MODES_NOT_BY_CAR = re.compile(
+    r"\s+(?:by|on|in\s+a)\s+(?:train|rail|plane|air|flight|bus|bike|bicycle|cycle|boat|ship|ferry|foot|walk|walking)$"
+    r"|\s+(?:walking|on\s+foot)$",
+    _FLAGS,
+)
+_TRIP_TAIL = re.compile(
+    r"\s+(?:by\s+(?:road|car)|driving|in\s+(?:a\s+)?(?:straight\s+line|car)|as\s+the\s+crow\s+flies|"
+    r"in\s+(?P<unit>km|kms|kilometers|kilometres|miles))$",
+    _FLAGS,
+)
+
+
+def _trip_place(text: str) -> bool:
+    """True when ``text`` can be a place name ("Pune", "New York", "here"), not part of a sentence."""
+    place = text.strip().strip("\"'").strip()
+    if not place or len(place.split()) > MAX_NAME_WORDS or re.search(r"[\d?]", place):
+        return False
+    if not weather_clean_place(place):
+        return True  # "here", "my city": the home city
+    words = set(place.lower().replace("'", " ").split())
+    if words & _NOT_A_PLACE_WORD or _NOT_A_NAME.search(place):
+        return False
+    return place.lower() not in NOT_PLACES and weather_clean_place(place).lower() not in NOT_PLACES
+
+
+@_rule(
+    r"(?:what(?:'s|s|\s+is)\s+)?(?:the\s+)?(?:(?:road|driving|travel|straight[\s-]line|aerial|air)\s+)?distance"
+    r"(?:\s+in\s+(?P<unit>km|kms|kilometers|kilometres|miles))?\s+between\s+(?P<a>.+?)\s+and\s+(?P<b>.+)",
+    r"(?:what(?:'s|s|\s+is)\s+)?(?:the\s+)?(?:(?:road|driving|travel|straight[\s-]line|aerial|air)\s+)?distance"
+    r"(?:\s+in\s+(?P<unit>km|kms|kilometers|kilometres|miles))?\s+from\s+(?P<a>.+?)\s+to\s+(?P<b>.+)",
+    r"how\s+far\s+(?:away\s+)?(?:is|are)\s+it\s+from\s+(?P<a>.+?)\s+to\s+(?P<b>.+)",
+    r"how\s+far\s+(?:is\s+it\s+)?from\s+(?P<a>.+?)\s+to\s+(?P<b>.+)",
+    r"how\s+far\s+(?:is|are)\s+(?P<b>.+?)\s+(?:away\s+)?from\s+(?P<a>.+)",
+    r"how\s+long\s+(?:does|will|would)\s+it\s+take\s+(?:to\s+)?(?:drive|go|get|travel)\s+from\s+(?P<a>.+?)\s+to\s+(?P<b>.+)",
+    r"how\s+long\s+(?:to|is\s+the\s+(?:drive|road\s+trip|journey\s+by\s+(?:car|road)))\s+(?:drive\s+)?from\s+(?P<a>.+?)"
+    r"\s+to\s+(?P<b>.+)",
+    r"how\s+(?:many|much)\s+(?P<unit>km|kms|kilometers|kilometres|miles)\s+(?:is\s+it\s+|is\s+|are\s+there\s+)?"
+    r"(?:from\s+(?P<a>.+?)\s+to\s+(?P<b>.+)|between\s+(?P<a2>.+?)\s+and\s+(?P<b2>.+))",
+    r"(?P<a>[^\d]+?)\s+to\s+(?P<b>[^\d]+?)\s+(?:road\s+|driving\s+)?distance",
+)
+def _distance(match: re.Match[str]) -> Command | None:
+    groups = match.groupdict()
+    start = (groups.get("a") or groups.get("a2") or "").strip()
+    end = (groups.get("b") or groups.get("b2") or "").strip()
+    unit = (groups.get("unit") or "").lower()
+    places = []
+    for place in (start, end):  # "how far is Pune from Mumbai by road": the words after the last place
+        if _TRIP_MODES_NOT_BY_CAR.search(place):
+            return None  # "by train", "by flight": the model (and the web) answer those
+        tail = _TRIP_TAIL.search(place)
+        while tail:
+            unit = (tail.group("unit") or unit).lower()
+            place = place[: tail.start()].strip()
+            tail = _TRIP_TAIL.search(place)
+        places.append(place)
+    start, end = places
+    if not (_trip_place(start) and _trip_place(end)):
+        return None
+    arguments: dict[str, Any] = {"origin": start.strip("\"'"), "destination": end.strip("\"'")}
+    if unit == "miles":
+        arguments["unit"] = "miles"
+    return Command("get_distance", arguments)
+
+
+# Facts from Wikipedia. Only clear shapes are taken: "who is the president of ..." (which may have
+# changed) and "what is ..." (often an explanation, not a fact) go to the model.
+
+_TOPIC_STOP = frozenset(
+    {"the", "a", "an", "this", "that", "these", "those", "my", "your", "our", "his", "her", "their", "its", "it",
+     "he", "she", "they", "we", "you", "i", "me", "there", "here", "calling", "speaking", "better", "best", "worse",
+     "worst", "faster", "stronger", "richer", "taller", "smarter", "older", "younger", "winning", "playing",
+     "going", "coming", "next", "first", "last", "neon", "or", "vs", "versus", "than", "more", "most", "not",
+     "someone", "somebody", "anyone", "anybody", "everyone", "everybody", "nobody", "online", "free", "busy"}
+)  # fmt: skip
+
+
+def _topic(text: str, *, name_only: bool = False) -> str | None:
+    """A Wikipedia topic from the command ("Narendra Modi", "India"), or None when it isn't one."""
+    topic = text.strip().strip("\"'").strip()
+    topic = re.sub(r"^the\s+(?=\w)", "", topic, flags=re.IGNORECASE) if not name_only else topic
+    if not topic or len(topic.split()) > MAX_NAME_WORDS - 1 or "?" in topic or re.search(r"\d", topic):
+        return None
+    words = topic.lower().replace("'", " ").split()
+    if topic.lower() in _TOPIC_STOP:
+        return None
+    if name_only and (words[0] in _TOPIC_STOP or not re.fullmatch(r"[^\W\d_][\w .'-]*", topic)):
+        return None
+    if set(words) & {"me", "my", "you", "your", "our", "us", "i"} or _NOT_A_NAME.search(topic):
+        return None
+    return topic
+
+
+@_rule(
+    r"(?:search|look\s+up|check)\s+(?:on\s+)?wikipedia\s+(?:for|about)\s+(?P<t>.+)",
+    r"(?:search|look\s+up|find|check)\s+(?:for\s+)?(?P<t>.+?)\s+(?:on|in)\s+wikipedia",
+    r"look\s+(?P<t>.+?)\s+up\s+(?:on|in)\s+wikipedia",
+    r"what\s+does\s+wikipedia\s+say\s+about\s+(?P<t>.+)",
+    r"(?:tell\s+me\s+about|who\s+is|who\s+was|what\s+is|what\s+was)\s+(?P<t>.+?)\s+(?:on|from|according\s+to)\s+wikipedia",
+    r"wikipedia\s+(?:search\s+)?(?:for\s+|about\s+)?(?P<t>.+)",
+)
+def _wikipedia(match: re.Match[str]) -> Command | None:
+    topic = match.group("t").strip().strip("\"'").strip()
+    if not topic or len(topic.split()) > MAX_NAME_WORDS * 2:
+        return None
+    return Command("wikipedia", {"topic": topic}, explain=True)
+
+
+@_rule(
+    r"(?:what(?:'s|s|\s+is)\s+|tell\s+me\s+|name\s+)?(?:the\s+)?capital(?:\s+city)?\s+of\s+(?P<t>.+)",
+    r"which\s+(?:city\s+)?is\s+the\s+capital(?:\s+city)?\s+of\s+(?P<t>.+)",
+)
+def _capital(match: re.Match[str]) -> Command | None:
+    topic = _topic(match.group("t"))
+    return None if topic is None else Command("wikipedia", {"topic": topic, "detail": "capital"})
+
+
+@_rule(
+    r"(?:what(?:'s|s|\s+is)\s+|tell\s+me\s+)?(?:the\s+)?(?:current\s+|total\s+)?population\s+of\s+(?P<t>.+)",
+    r"how\s+many\s+people\s+(?:live|are\s+there|are\s+living|reside|stay)\s+in\s+(?P<t>.+)",
+    r"how\s+(?:big|large)\s+is\s+the\s+population\s+of\s+(?P<t>.+)",
+    r"(?:what(?:'s|s|\s+is)\s+)?(?P<t>[^\d?]+?)(?:'s|s')?\s+population",
+)
+def _population(match: re.Match[str]) -> Command | None:
+    topic = _topic(match.group("t"))
+    if topic is None or topic.lower() in ("world", "earth", "the world"):
+        return None if topic is None else Command("wikipedia", {"topic": "World population", "detail": "summary"})
+    return Command("wikipedia", {"topic": topic, "detail": "population"})
+
+
+@_rule(r"(?:who\s+(?:is|was)|who's|whos)\s+(?P<t>.+)")
+def _who_is(match: re.Match[str]) -> Command | None:
+    topic = _topic(match.group("t"), name_only=True)
+    return None if topic is None else Command("wikipedia", {"topic": topic}, explain=True)
+
+
+# Units and money: "convert 5 km to miles", "100 usd to inr", "how many grams in a pound".
+
+_AMOUNT_WORDS = "|".join(
+    re.escape(word).replace(r"\ ", r"\s+") for word in sorted(AMOUNT_WORDS, key=len, reverse=True)
+)
+_V = (
+    r"(?P<v>-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:\s*(?:thousand|lakhs?|lacs?|crores?|million|billion|k|mn|bn)\b)?"
+    rf"|(?:{_AMOUNT_WORDS})\b)"
+)
+_TO = r"(?:to|into|in|=|equals|is\s+how\s+many|is\s+how\s+much\s+in|in\s+terms\s+of)"
+_RATE_WORDS = re.compile(r"(?:\s+(?:rate|exchange\s+rate|conversion|today|now|currently|right\s+now))+$", _FLAGS)
+
+
+@_rule(
+    rf"convert\s+{_V}\s*(?P<a>.+?)\s+(?:to|into|in)\s+(?P<b>.+)",
+    rf"(?:what(?:'s|s|\s+is|\s+are)|how\s+much\s+(?:is|are))\s+{_V}\s*(?P<a>.+?)\s+(?:to|into|in)\s+(?P<b>.+)",
+    rf"how\s+many\s+(?P<b>.+?)\s+(?:are\s+there\s+|are\s+|is\s+there\s+)?(?:in|is|are|make|makes|equals?|for)\s+"
+    rf"{_V}\s*(?P<a>.+)",
+    rf"(?:convert\s+|what(?:'s|s|\s+is)\s+|how\s+much\s+is\s+)?(?P<sym>[$€£¥₹])\s*{_V}\s+(?:to|into|in)\s+(?P<b>.+)",
+    rf"{_V}\s*(?P<a>.+?)\s+{_TO}\s+(?P<b>.+)",
+    r"(?:convert\s+|what(?:'s|s|\s+is)\s+(?:the\s+)?)?(?P<a>[^\d]+?)\s+(?:to|in|into|vs|versus)\s+(?P<b>[^\d]+?)",
+)
+def _convert(match: re.Match[str]) -> Command | None:
+    groups = match.groupdict()
+    said = groups.get("v")
+    amount = parse_amount(said) if said else 1.0
+    if amount is None:
+        return None
+    source = (groups.get("sym") or groups.get("a") or "").strip()
+    target = _RATE_WORDS.sub("", (groups.get("b") or "").strip()).strip()
+    if not source or not target:
+        return None
+    if said is not None and not groups.get("sym"):
+        units = find_unit(source), find_unit(target)
+        if units[0] is not None and units[1] is not None and units[0].kind == units[1].kind:
+            return Command("convert_units", {"value": amount, "from_unit": source, "to_unit": target})
+    if is_known_currency(source) and is_known_currency(target):
+        return Command("convert_currency", {"amount": amount, "from_currency": source, "to_currency": target})
+    return None
 
 
 # -- reminders, timers and alarms -------------------------------------------------------------
