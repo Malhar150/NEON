@@ -260,4 +260,4 @@ def _known(said: str) -> Currency:
 
 
 def _name(currency: Currency, amount: float) -> str:
-    return currency.name if amount == 1 else currency.plural
+    return currency.name if _money(abs(amount)) == "1" else currency.plural

@@ -325,3 +325,25 @@ def test_mock_provider_skips_the_model_check(parts: Parts, tmp_path: Any) -> Non
     code, lines = run_check(Settings(data_dir=tmp_path, provider="mock"))
     assert code == 0
     assert "SKIP  Language model (NEON_PROVIDER=mock uses the offline mock provider)" in lines
+
+
+def test_a_big_computer_gets_the_bigger_model_tip(parts: Parts, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from neon.llm import sizing
+
+    monkeypatch.setattr(sizing, "total_ram_gb", lambda: 15.6)
+    code, lines = run_check(Settings(data_dir=tmp_path))
+    assert code == 0
+    index = lines.index("PASS  Language model: qwen3:4b is downloaded and Ollama is running")
+    assert lines[index + 1] == (
+        "      Tip: Your computer has 16 GB of memory, enough for a bigger model that gives better answers. "
+        "To use it, run: ollama pull qwen3:8b and then put NEON_MODEL=qwen3:8b in .env."
+    )
+
+
+def test_a_small_computer_gets_no_tip(parts: Parts, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from neon.llm import sizing
+
+    monkeypatch.setattr(sizing, "total_ram_gb", lambda: 8.0)
+    code, lines = run_check(Settings(data_dir=tmp_path))
+    assert code == 0
+    assert not any("qwen3:8b" in line for line in lines)

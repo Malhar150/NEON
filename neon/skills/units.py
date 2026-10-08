@@ -262,7 +262,8 @@ def format_number(value: float) -> str:
 
 
 def _name(unit: Unit, value: float) -> str:
-    return unit.name if abs(value) == 1 else unit.plural
+    """ "1 foot", "2 feet" (by the number as it is shown, so 0.9999999 feet is "1 foot")."""
+    return unit.name if format_number(abs(value)) == "1" else unit.plural
 
 
 @skill(

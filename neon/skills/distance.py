@@ -75,14 +75,14 @@ def get_distance(context: SkillContext, origin: str, destination: str, unit: str
     try:
         first = _find(start)
         second = _find(end)
+        lat1, lon1 = float(first["latitude"]), float(first["longitude"])
+        lat2, lon2 = float(second["latitude"]), float(second["longitude"])
     except weather.WeatherUnavailable as exc:
         log.warning("The map service could not be reached: %s", exc, exc_info=True)
         raise SkillError(NO_INTERNET) from None
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         log.warning("The map service sent something unexpected: %r", exc, exc_info=True)
         raise SkillError("The map service sent an answer I couldn't read. Please try again later.") from None
-    lat1, lon1 = float(first["latitude"]), float(first["longitude"])
-    lat2, lon2 = float(second["latitude"]), float(second["longitude"])
     names = f"{_describe(first)} to {_describe(second)}"
     straight = haversine_km(lat1, lon1, lat2, lon2)
     if straight < 0.5:
