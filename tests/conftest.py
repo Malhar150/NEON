@@ -13,6 +13,7 @@ from typing import IO, Iterator
 
 import pytest
 
+from neon.llm import sizing
 from neon.pc import system as pc_system
 from neon.pc.mock import FakeWindows
 from neon.skills import _http as http_helper
@@ -76,6 +77,12 @@ def _no_internet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(weather_skill, "fetch_json", no_weather)
     # Distances (road routes), Wikipedia and exchange rates.
     monkeypatch.setattr(http_helper, "get_json", no_service)
+
+
+@pytest.fixture(autouse=True)
+def _unknown_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The test machine's memory size never changes results: by default it is unknown (no model tip)."""
+    monkeypatch.setattr(sizing, "total_ram_gb", lambda: None)
 
 
 @pytest.fixture

@@ -157,10 +157,10 @@ for _found, _aliases in _UNITS:
         else:
             _NAMES.setdefault(_alias.lower(), _found)
 # In everyday speech "mb", "gb", "tb" and "kb" mean bytes; only "Mb"/"Mbit" (capital M, small b) mean bits.
-for _short, _name in (("kb", "kilobyte"), ("mb", "megabyte"), ("gb", "gigabyte"), ("tb", "terabyte")):
-    _NAMES[_short] = next(found for found, _ in _UNITS if found.name == _name)
-for _short, _name in (("Kb", "kilobit"), ("Mb", "megabit"), ("Gb", "gigabit")):
-    _CASE_SENSITIVE[_short] = next(found for found, _ in _UNITS if found.name == _name)
+for _short, _full in (("kb", "kilobyte"), ("mb", "megabyte"), ("gb", "gigabyte"), ("tb", "terabyte")):
+    _NAMES[_short] = next(found for found, _ in _UNITS if found.name == _full)
+for _short, _full in (("Kb", "kilobit"), ("Mb", "megabit"), ("Gb", "gigabit")):
+    _CASE_SENSITIVE[_short] = next(found for found, _ in _UNITS if found.name == _full)
 
 KINDS = ("length", "weight", "temperature", "volume", "speed", "area", "time", "data")
 _KIND_WORDS = {"weight": "a weight", "temperature": "a temperature", "data": "a data size", "time": "a time",
@@ -240,19 +240,21 @@ def _from_celsius(value: float, unit: Unit) -> float:
 
 
 def format_number(value: float) -> str:
-    """A friendly number: "1,609.34", "0.62", "0.000035", "1.2 × 10^-9"."""
+    """A friendly number: "1,609.34", "3.11", "0.0254", "9.46 trillion", "1.2 × 10^-9"."""
     if value == 0:
         return "0"
     size = abs(value)
     if size >= 1e15 or size < 1e-6:
         mantissa, exponent = f"{value:.3e}".split("e")
         return f"{float(mantissa):g} × 10^{int(exponent)}"
-    if size >= 100:
+    if size >= 1e9:
+        for scale, word in ((1e12, "trillion"), (1e9, "billion")):
+            if size >= scale:
+                return f"{value / scale:.3g} {word}"
+    if size >= 1:
         text = f"{value:,.2f}"
-    elif size >= 1:
-        text = f"{value:,.3f}"
     else:
-        digits = 3 - int(math.floor(math.log10(size)))  # three significant figures
+        digits = 2 - math.floor(math.log10(size))  # three significant figures
         text = f"{value:.{digits}f}"
     if "." in text:
         text = text.rstrip("0").rstrip(".")
@@ -289,10 +291,11 @@ def convert_units(value: float, from_unit: str, to_unit: str) -> str:
     result = convert(float(value), source, target)
     if not math.isfinite(result):
         raise SkillError("That number is too big for me to convert.")
-    reply = f"{format_number(value)} {_name(source, value)} is {format_number(result)} {_name(target, result)}."
+    reply = f"{format_number(value)} {_name(source, value)} is {format_number(result)} {_name(target, result)}"
     if source.kind == "data" and _is_decimal_bytes(source) and _is_decimal_bytes(target) and source != target:
         binary = value * _binary(source) / _binary(target)
-        reply += f" (Windows counts in 1,024s, which gives {format_number(binary)}.)"
+        reply += f" (or {format_number(binary)} the way Windows counts, in 1,024s)"
+    reply += "."
     if source.kind == "temperature" and source.name == "kelvin" and value < 0:
         reply += " (Nothing can be colder than 0 kelvin, so that temperature can't really happen.)"
     return reply

@@ -22,6 +22,7 @@ from neon.llm.base import (
     ToolCall,
     ToolSchema,
 )
+from neon.llm import sizing
 from neon.llm.parsing import (
     coerce_arguments,
     describe_tools_for_prompt,
@@ -96,6 +97,8 @@ class OllamaProvider(LLMProvider):
         self._native_tools: bool | None = None
         # Turned off if this Ollama rejects the "think" field.
         self._send_think = True
+        #: The models Ollama has downloaded, as of the last :meth:`check_model`.
+        self.installed: set[str] = set()
         self._client = httpx.Client(
             base_url=self.host,
             timeout=httpx.Timeout(timeout, connect=_CONNECT_TIMEOUT),
@@ -126,8 +129,13 @@ class OllamaProvider(LLMProvider):
     def health_check(self) -> list[str]:
         check = self.check_model()
         if check.ok:
-            return []
+            tip = self.model_size_tip()
+            return [Notice(tip)] if tip else []
         return [Notice(check.message) if check.fallback else check.message]
+
+    def model_size_tip(self) -> str | None:
+        """A tip to use a bigger model when this computer has the memory for it (after :meth:`check_model`)."""
+        return sizing.bigger_model_tip(self.model, self.installed, sizing.total_ram_gb())
 
     def check_model(self) -> ModelCheck:
         """Ask Ollama which models are downloaded (``/api/tags``) and check that ours is there.
@@ -153,6 +161,7 @@ class OllamaProvider(LLMProvider):
             }
         except (ValueError, AttributeError, TypeError):
             return ModelCheck(f"Ollama at {self.host} sent an unexpected reply.", "Check OLLAMA_HOST.")
+        self.installed = names
         if _model_available(self.model, names):
             return ModelCheck()
         missing = self.model

@@ -33,7 +33,7 @@ def get_json(url: str, timeout: float = TIMEOUT_SECONDS) -> Any:
     """
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed https URLs
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # fixed https addresses
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:

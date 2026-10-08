@@ -16,8 +16,8 @@ import math
 import re
 import urllib.parse
 from dataclasses import dataclass
-from datetime import date, datetime
-from typing import Any
+from datetime import date
+from email.utils import parsedate_to_datetime
 
 from neon.skills import _http
 from neon.skills.registry import SkillError, skill
@@ -147,7 +147,7 @@ def frankfurter_rate(base: str, target: str) -> Rate | None:
     rate = (data.get("rates") or {}).get(target)
     if not isinstance(rate, (int, float)) or isinstance(rate, bool) or not rate > 0:
         return None
-    return Rate(float(rate), _day(str(data.get("date") or "")), "the European Central Bank, via Frankfurter")
+    return Rate(float(rate), _day(str(data.get("date") or "")), "the European Central Bank via Frankfurter")
 
 
 def open_er_api_rate(base: str, target: str) -> Rate | None:
@@ -189,23 +189,23 @@ def get_rate(base: str, target: str) -> Rate | None:
 def _day(text: str) -> str:
     """ "2026-10-07" or "Wed, 07 Oct 2026 00:02:31 +0000" -> "7 October 2026" (or the text as it came)."""
     text = text.strip()
-    for parse in (
-        lambda value: date.fromisoformat(value[:10]),
-        lambda value: datetime.strptime(value[5:16], "%d %b %Y").date(),
-    ):
+    found: date | None = None
+    try:
+        found = date.fromisoformat(text[:10])
+    except ValueError:
         try:
-            found = parse(text)
-        except ValueError:
-            continue
-        return f"{found.day} {found:%B %Y}"
-    return text or "today"
+            found = parsedate_to_datetime(text).date()
+        except (TypeError, ValueError, IndexError):
+            found = None
+    if found is None:
+        return text or "today"
+    return f"{found.day} {found:%B %Y}"
 
 
 def _money(value: float) -> str:
     """ "8,312.40", "0.012", "1,000"."""
     if abs(value) >= 1:
-        text = f"{value:,.2f}"
-        return text[:-3] if text.endswith(".00") else text
+        return f"{value:,.2f}".removesuffix(".00")
     return format_number(value)
 
 
@@ -245,8 +245,7 @@ def convert_currency(from_currency: str, to_currency: str, amount: float = 1.0) 
     result = amount * rate.value
     return (
         f"{_money(amount)} {_name(source, amount)} is about {_money(result)} {_name(target, result)} "
-        f"(1 {source.code} = {format_number(rate.value)} {target.code}, rate from {rate.source} "
-        f"on {rate.day})."
+        f"(1 {source.code} = {format_number(rate.value)} {target.code}; rate of {rate.day} from {rate.source})."
     )
 
 
