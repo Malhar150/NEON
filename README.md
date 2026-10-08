@@ -14,6 +14,9 @@ music, takes screenshots, and locks or shuts down the computer (see [PC control]
 Neon also answers questions from the internet (free DuckDuckGo search and Open-Meteo weather, no
 accounts or keys), and keeps reminders, timers and alarms (see
 [Internet answers](#answers-from-the-internet) and [Reminders](#reminders-timers-and-alarms)).
+For facts it looks up real answers instead of guessing: the distance and driving time between two
+places, facts from Wikipedia, unit conversions and today's exchange rates (see
+[Real answers](#real-answers-distances-facts-and-conversions)).
 The default model is `qwen3:4b`, which is free and runs on your own computer.
 
 Built-in skills:
@@ -26,6 +29,10 @@ Built-in skills:
 | `list_notes`   | Lists your saved notes                                               |
 | `web_search`   | Searches the internet (DuckDuckGo) and gives the top results with their sources |
 | `get_weather`  | The weather now, today and tomorrow for a city (Open-Meteo)          |
+| `get_distance` | Straight-line and road distance, and driving time, between two places (Open-Meteo, OSRM) |
+| `wikipedia`    | A short summary from Wikipedia, or the exact capital or population of a place |
+| `convert_units` | Length, weight, temperature, volume, speed, area, time and data size (offline) |
+| `convert_currency` | Money between currencies with today's rate (Frankfurter / ECB, open.er-api.com) |
 
 Reminder skills (fully offline; they only go off while Neon is open):
 
@@ -237,6 +244,11 @@ cp .env.example .env
    `NEON_MODEL=llama3.2` in `.env`). If `qwen3:4b` isn't downloaded yet but `llama3.2` is, Neon
    uses `llama3.2` and tells you the command to get `qwen3:4b`. Neon never uses Ollama's online
    ("-cloud") models.
+
+   **Have 16 GB of memory or more?** `qwen3:8b` gives better answers (about 5 GB to download,
+   and a little slower). Neon suggests it at startup and in `--voice-check` when your computer
+   has enough memory. To use it, run `ollama pull qwen3:8b`, then put `NEON_MODEL=qwen3:8b` in
+   `.env`. The default stays `qwen3:4b`.
 3. Check that it is there: `ollama list` (or run `python cli.py --voice-check`, whose last
    line checks the model).
 
@@ -254,7 +266,7 @@ python cli.py --provider mock
 ```
 
 ```text
-NEON v0.5.0 (text mode)
+NEON v0.6.0 (text mode)
 Model: mock (rule-based) | Data folder: C:\Users\you\NEON\data
 Using the offline mock provider: replies are simple rule-based answers.
 Type /help for commands, /exit to quit.
@@ -634,6 +646,48 @@ Neon can look things up on the internet for free, with no account and no key:
   example "I couldn't search the web just now ... Check that the computer is connected to the
   internet"), and never makes up an answer.
 
+## Real answers: distances, facts and conversions
+
+Small models that run on your own computer often make up facts such as distances,
+populations and dates. So for questions like these Neon asks a free service (no account or
+key) or works the answer out on the computer, and says where the answer came from:
+
+| Say or type                                                  | What Neon does                                         |
+| ------------------------------------------------------------ | ------------------------------------------------------ |
+| `distance between Mumbai and Pune`, `how far is Pune from Mumbai` | Straight-line distance, plus road distance and driving time |
+| `how long does it take to drive from Mumbai to Pune`          | The same                                               |
+| `how many miles between New York and Boston`, `... in miles` | The same, in miles                                     |
+| `how far is Pune from here`                                  | Uses `NEON_CITY` from `.env` for "here"                |
+| `capital of France`, `population of India`                   | The exact figure (with its year) from Wikipedia's facts |
+| `who is Narendra Modi`, `wikipedia black holes`              | A short summary from Wikipedia                         |
+| `convert 5 km to miles`, `100 fahrenheit in celsius`         | Converts units, fully offline                          |
+| `how many grams in a pound`, `20 gb in mb`, `60 mph to km/h` | The same                                               |
+| `100 usd to inr`, `convert 50 euros to rupees`, `usd to inr` | Converts money with today's exchange rate and its date |
+| `what is the tallest building in the world?`                 | The model looks it up (Wikipedia or the web), then answers |
+
+- These phrases run at once, without the model. Questions in other words go to the model, which
+  is told to call the same tools for numbers, distances, dates, people, places, prices, news and
+  sports, and to answer from its own knowledge only for explanations, how-tos, writing, maths
+  and chat ("explain photosynthesis", "write a birthday message").
+- **Distances**: places are found with Open-Meteo. When a name fits several places, Neon uses
+  the one with the most people and names its region and country ("Paris (Île-de-France,
+  France)"), so you can see which one it used; add the country to pick another ("Paris,
+  Texas"). Road distance and driving time come from the free OSRM route server (OpenStreetMap
+  data) and don't include traffic or stops. If that server doesn't answer, Neon gives the
+  straight-line distance and says so.
+- **Wikipedia**: English Wikipedia summaries; capitals and populations come from Wikidata
+  (Wikipedia's own table of facts), with the year of the count. "Who is the president of ..."
+  and other things that change go to the model, which searches the web.
+- **Units**: KB, MB and GB are counted in 1,000s; Neon also gives the Windows figure (in
+  1,024s). "Gallon", "pint" and "cup" mean US measures ("UK gallon" for the British one), and
+  "ton" means a metric tonne.
+- **Money**: rates come from the European Central Bank (through Frankfurter), or from
+  open.er-api.com for currencies the ECB doesn't publish. They are daily reference rates, not
+  the rate your bank will give you.
+- **Limits:** distances, Wikipedia and money need the internet. Without it Neon says so in one
+  plain sentence and doesn't make up an answer. If the model can't check something, it says so
+  and marks any guess as a guess.
+
 ## Reminders, timers and alarms
 
 Reminders work fully offline and are saved in `data/reminders.json`, so they survive a restart.
@@ -657,7 +711,7 @@ says it in voice mode).
 them to ring. One that came due while Neon was closed goes off the next time you start Neon,
 saying that it is late ("Sorry, this one is late (it was due at 6:00 PM). Reminder: call mom.").
 
-## Update to Stage 5 on Windows
+## Update on Windows
 
 Open PowerShell normally (Start menu, type `PowerShell`, press Enter), **not** as
 administrator. Then run these lines one at a time:
@@ -674,7 +728,7 @@ git pull
 .venv\Scripts\python.exe -m pip install -e ".[voice]"
 ```
 
-This also installs the web-search package (`ddgs`); everything is prebuilt for Windows.
+Everything is prebuilt for Windows. If you don't have `qwen3:4b` yet, download it:
 
 ```powershell
 ollama pull qwen3:4b
@@ -693,7 +747,8 @@ hand):
 ```
 
 Near the end, the check should say `PASS  Language model: qwen3:4b is downloaded and Ollama
-is running`. Then open Neon:
+is running`. If your computer has 16 GB of memory or more, the next line suggests `qwen3:8b`
+(optional; see step 2 of [Setup](#2-install-ollama-and-download-a-model)). Then open Neon:
 
 ```powershell
 .venv\Scripts\python.exe cli.py --gui
@@ -708,12 +763,12 @@ settings never get committed.
 | Variable         | Default                  | Meaning                                                    |
 | ---------------- | ------------------------ | ---------------------------------------------------------- |
 | `NEON_PROVIDER`  | `ollama`                 | `ollama` for a real model, `mock` for the offline stand-in |
-| `NEON_MODEL`     | `qwen3:4b`               | Ollama model name (must be pulled first; no "-cloud" models) |
+| `NEON_MODEL`     | `qwen3:4b`               | Ollama model name (must be pulled first; no "-cloud" models); `qwen3:8b` with 16 GB of memory |
 | `OLLAMA_HOST`    | `http://127.0.0.1:11434` | Where Ollama listens                                       |
 | `OLLAMA_TIMEOUT` | `120`                    | Seconds to wait for an answer (the first can be slow)      |
 | `NEON_DATA_DIR`  | `data`                   | Notes and history; relative to the `.env` file's folder    |
 | `NEON_MAX_STEPS` | `6`                      | Max model calls per message (guards against tool loops)    |
-| `NEON_CITY`      | (blank)                  | Your city for "what's the weather"; blank means Neon asks  |
+| `NEON_CITY`      | (blank)                  | Your city for "what's the weather" and "how far is X from here"; blank means Neon asks |
 
 Voice settings (all optional):
 
@@ -738,8 +793,10 @@ python -m pytest
 The suite uses `MockProvider` and a fake Ollama server (`httpx.MockTransport`), so it
 needs neither Ollama nor network access. It covers the agent loop, every skill, skill
 auto-registration, memory persistence, config loading, the Ollama provider and the CLI.
-Web search and the weather are tested with a fake DuckDuckGo and a fake Open-Meteo, and every
-test runs as if the internet were down unless it gives its own fake answers. Reminders are
+Web search, the weather, distances, Wikipedia and exchange rates are tested with fake
+DuckDuckGo, Open-Meteo, OSRM, Wikipedia and rate services, and every test runs as if the internet
+were down unless it gives its own fake answers. The tip for a bigger model is tested with a
+pretend memory size. Reminders are
 tested with a fake clock, so no test waits for one to go off.
 
 Voice is tested with generated audio (tones, silence and noise played through a
@@ -837,6 +894,14 @@ The rules:
   connected to the internet, or the site is busy. Check the connection and try again in a minute.
 - **"Which city should I check?"**: name the city ("weather in Mumbai"), or put
   `NEON_CITY=Mumbai` in `.env`.
+- **"I couldn't reach the map service" / "I couldn't reach Wikipedia" / "I couldn't reach the
+  exchange rate service"**: the computer is not connected to the internet, or that service is busy.
+  Check the connection and try again in a minute. Unit conversions work without the internet.
+- **The distance is for the wrong place**: Neon names the place it used. Add the state or
+  country, for example `distance between Paris, France and London`.
+- **"Which place do you mean by here?"**: name the place, or put `NEON_CITY=Mumbai` in `.env`.
+- **Answers could be smarter**: with 16 GB of memory or more, try `qwen3:8b` (see step 2 of
+  [Setup](#2-install-ollama-and-download-a-model)).
 - **A reminder didn't go off**: reminders only go off while Neon is open. If Neon was closed, it
   goes off (marked late) the next time you start Neon.
 - **Something looks wrong**: run `python cli.py --debug` for detailed logs.
@@ -898,7 +963,9 @@ PC control:
 
 Notes live in `data/notes.json`, reminders in `data/reminders.json` and the conversation
 history in `data/history.json` (all ignored by git). Web searches and weather requests go to
-DuckDuckGo and Open-Meteo; nothing else leaves your computer. `data/neon.log` records problems in full (tracebacks, the microphone in
+DuckDuckGo and Open-Meteo; distance questions to Open-Meteo and OSRM; facts to Wikipedia and
+Wikidata; exchange rates to Frankfurter or open.er-api.com. Only the words of that question are
+sent; nothing else leaves your computer. `data/neon.log` records problems in full (tracebacks, the microphone in
 use and its sound levels) so you can send it in; it never holds recordings, and it is kept
 under about 2 MB. Downloaded speech models are kept in `data/models`; delete that
 folder to free the space. Recordings are never saved: audio stays in memory only until it

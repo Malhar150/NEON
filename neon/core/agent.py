@@ -18,9 +18,9 @@ from neon.skills.registry import SkillRegistry, SkillResult
 log = logging.getLogger(__name__)
 
 DEFAULT_HISTORY_WINDOW = 40
-#: Skills whose results are news about the world: after one of them, "The bridge has been
-#: opened." is a fact from the results, not Neon claiming it did something.
-NEWS_SKILLS = frozenset({"web_search"})
+#: Skills whose results are news and facts about the world: after one of them, "The bridge has
+#: been opened." is a fact from the results, not Neon claiming it did something.
+NEWS_SKILLS = frozenset({"web_search", "wikipedia"})
 EMPTY_REPLY = "Sorry, I didn't get an answer from the model. Please try again."
 
 #: Finds plain commands that run without the model (see :func:`neon.core.router.route`).

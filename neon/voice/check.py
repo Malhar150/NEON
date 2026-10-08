@@ -229,7 +229,12 @@ def check_language_model(
         if callable(check_model):
             found = check_model()
             if found.ok:
-                report.passed(f"Language model: {provider.model} is downloaded and Ollama is running")
+                tip = getattr(provider, "model_size_tip", None)
+                advice = tip() if callable(tip) else None
+                report.passed(
+                    f"Language model: {provider.model} is downloaded and Ollama is running",
+                    *([f"Tip: {advice}"] if advice else []),
+                )
             elif found.fallback:
                 configured = getattr(provider, "configured_model", settings.model)
                 report.fail(

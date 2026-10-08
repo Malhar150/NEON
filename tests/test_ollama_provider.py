@@ -414,3 +414,39 @@ def test_create_provider_from_settings() -> None:
 )
 def test_loopback_detection(url: str, expected: bool) -> None:
     assert _is_loopback(url) is expected
+
+
+# -- the tip for a bigger model -----------------------------------------------------------------
+
+
+def test_health_check_suggests_a_bigger_model_on_a_big_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+    from neon.llm import sizing
+
+    monkeypatch.setattr(sizing, "total_ram_gb", lambda: 15.8)
+    provider = make_provider(FakeOllama(tags("qwen3:4b", "llama3.2:latest")), model="qwen3:4b")
+    warnings = provider.health_check()
+    assert warnings == [
+        (
+            "Your computer has 16 GB of memory, enough for a bigger model that gives better answers. "
+            "To use it, run: ollama pull qwen3:8b and then put NEON_MODEL=qwen3:8b in .env."
+        )
+    ]
+    assert isinstance(warnings[0], Notice)  # a tip, shown in grey: Neon works as it is
+    assert provider.model == "qwen3:4b"  # never switched by itself
+
+
+def test_no_tip_on_a_small_computer_or_with_the_bigger_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from neon.llm import sizing
+
+    monkeypatch.setattr(sizing, "total_ram_gb", lambda: 8.0)
+    assert make_provider(FakeOllama(tags("qwen3:4b")), model="qwen3:4b").health_check() == []
+    monkeypatch.setattr(sizing, "total_ram_gb", lambda: 32.0)
+    assert make_provider(FakeOllama(tags("qwen3:8b")), model="qwen3:8b").health_check() == []
+
+
+def test_no_tip_while_using_the_fallback_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from neon.llm import sizing
+
+    monkeypatch.setattr(sizing, "total_ram_gb", lambda: 32.0)
+    warnings = make_provider(FakeOllama(tags("llama3.2:latest")), model="qwen3:4b").health_check()
+    assert len(warnings) == 1 and "ollama pull qwen3:4b" in warnings[0]

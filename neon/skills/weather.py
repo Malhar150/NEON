@@ -88,7 +88,7 @@ def get_weather(context: SkillContext, place: str = "", day: str = "today") -> s
                 "Try the name of a city or town, for example: weather in Pune."
             )
         forecast = fetch_json(_forecast_url(found["latitude"], found["longitude"]))
-        return describe_weather(_place_name(found), forecast, day)
+        return describe_weather(place_name(found), forecast, day)
     except WeatherUnavailable as exc:
         log.warning("The weather service could not be reached: %s", exc, exc_info=True)
         raise SkillError(NO_INTERNET) from None
@@ -108,25 +108,37 @@ def clean_place(place: str) -> str:
     return text[:100]
 
 
-def find_place(place: str) -> dict[str, Any] | None:
+def find_place(place: str, *, populous: bool = False) -> dict[str, Any] | None:
     """The best match for ``place`` from Open-Meteo's geocoding, or None when there is none.
 
     "Pune, India" is looked up as "Pune", and a result in India is preferred.
+    With ``populous=True`` (used for distances) the match with the most people
+    wins, so "Paris" is the one in France rather than a small town of that name.
     """
     name, _, hint = place.partition(",")
     name, hint = name.strip(), hint.strip().lower()
-    query = urllib.parse.urlencode({"name": name, "count": 5, "language": "en", "format": "json"})
+    count = 10 if populous else 5
+    query = urllib.parse.urlencode({"name": name, "count": count, "language": "en", "format": "json"})
     data = fetch_json(f"{GEOCODING_URL}?{query}")
     results = [item for item in (data.get("results") or []) if isinstance(item, dict)]
     results = [item for item in results if "latitude" in item and "longitude" in item]
+    if hint:
+        matching = [
+            item
+            for item in results
+            if hint in f"{item.get('country', '')} {item.get('country_code', '')} {item.get('admin1', '')}".lower()
+        ]
+        results = matching or results
     if not results:
         return None
-    if hint:
-        for item in results:
-            where = f"{item.get('country', '')} {item.get('country_code', '')} {item.get('admin1', '')}".lower()
-            if hint in where:
-                return item
+    if populous:
+        return max(results, key=_population)  # the first of equals wins, so Open-Meteo's order breaks ties
     return results[0]
+
+
+def _population(item: dict[str, Any]) -> float:
+    value = item.get("population")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
 
 def _forecast_url(latitude: Any, longitude: Any) -> str:
@@ -143,7 +155,8 @@ def _forecast_url(latitude: Any, longitude: Any) -> str:
     return f"{FORECAST_URL}?{query}"
 
 
-def _place_name(found: dict[str, Any]) -> str:
+def place_name(found: dict[str, Any]) -> str:
+    """ "Pune, Maharashtra, India": the name, then the region and the country when they differ."""
     parts = [str(found.get("name") or "").strip()]
     for key in ("admin1", "country"):
         value = str(found.get(key) or "").strip()

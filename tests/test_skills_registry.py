@@ -28,7 +28,10 @@ BUILTIN_SKILLS = [
     "calculator",
     "cancel_reminder",
     "close_app",
+    "convert_currency",
+    "convert_units",
     "get_datetime",
+    "get_distance",
     "get_weather",
     "list_notes",
     "list_reminders",
@@ -44,6 +47,7 @@ BUILTIN_SKILLS = [
     "take_screenshot",
     "volume",
     "web_search",
+    "wikipedia",
 ]
 
 

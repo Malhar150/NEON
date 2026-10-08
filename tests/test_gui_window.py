@@ -539,7 +539,7 @@ def test_python_cli_gui_end_to_end(
     code = cli.main(["--env-file", str(tmp_path / "missing.env"), "--provider", "mock", "--gui"])
     out, err = capsys.readouterr()
     assert code == 0, err
-    assert "NEON v0.5.0: the window is open." in out
+    assert "NEON v0.6.0: the window is open." in out
     assert err == ""
     assert seen["mic"] == MIC_OFF  # no voice extra in this run
     texts = seen["texts"]
