@@ -1,30 +1,60 @@
 # NEON
 
-NEON is a personal assistant that runs on your own computer, powered by a
-local language model through [Ollama](https://ollama.com).
+NEON is a Jarvis-style personal assistant that runs on your own Windows PC. Say
+**"Hey Jarvis"**, ask for something, and Neon answers out loud, opening apps and sites,
+controlling music and volume, taking notes or locking the PC for you.
 
-This is the **text-only core**: you chat with Neon in the terminal, and for each message
-the model either replies directly or calls a *skill* (a tool) and then answers using the
-result. Voice, a GUI and OS automation come in later versions.
+Its brain is either **Claude** (through the Anthropic API: smartest, needs internet and an
+API key) or a **local model through [Ollama](https://ollama.com)** (free and offline). For
+each message the model either replies directly or calls a *skill* (a tool) and then
+answers using the result.
+
+Two ways to use it:
+
+- `python voice.py`: **voice mode**. Wake word, speech recognition on your PC, a natural voice.
+- `python cli.py`: **text mode** in the terminal.
 
 Built-in skills:
 
-| Skill          | What it does                                                         |
-| -------------- | -------------------------------------------------------------------- |
-| `get_datetime` | Current local date, time, weekday and timezone                       |
-| `calculator`   | Safe arithmetic (parsed with `ast`, never `eval()`)                  |
-| `add_note`     | Saves a note to `data/notes.json`                                    |
-| `list_notes`   | Lists your saved notes                                               |
-| `web_search`   | Stub for now: replies that web search is not connected yet           |
+| Skill             | What it does                                                          |
+| ----------------- | --------------------------------------------------------------------- |
+| `open_app`        | Opens an app from a fixed list (plus yours in `data/apps.json`)       |
+| `open_website`    | Opens a site by name ("youtube", "srm academia") or address           |
+| `browser_search`  | Shows Google, YouTube, GitHub, Wikipedia or Amazon results            |
+| `media_control`   | Play/pause, next, previous, volume up/down, mute                      |
+| `lock_pc`         | Locks the PC                                                          |
+| `power_off`       | Shutdown, restart or sleep: **always asks you first**                 |
+| `cancel_shutdown` | Cancels a shutdown that is counting down                              |
+| `system_status`   | Battery level, charging, free disk space                              |
+| `get_datetime`    | Current local date, time, weekday and timezone                        |
+| `calculator`      | Safe arithmetic (parsed with `ast`, never `eval()`)                   |
+| `add_note`        | Saves a note to `data/notes.json`                                     |
+| `list_notes`      | Lists your saved notes                                                |
+| `web_search`      | Stub for now: replies that web search is not connected yet            |
+
+The PC skills work on Windows; on other systems they say so instead of failing.
+
+### Safety
+
+- **No shell, no arbitrary programs.** `open_app` only opens apps from its list or from
+  your own `data/apps.json`. Commands are run as fixed argument lists, never through a
+  shell, so nothing the model says can become a command.
+- **Risky skills need a yes.** Skills declared with `confirm=...` (like `power_off`)
+  ask you first: `[y/N]` in text mode, out loud in voice mode. Anything but a clear "yes"
+  (or "haan") is a no, and with no way to ask, the skill is refused.
+- Shutdown and restart wait 30 seconds; say "cancel shutdown" to stop them.
 
 ## How it works
 
 ```mermaid
 flowchart LR
     user([You]) -- "types a message" --> cli["cli.py<br/>terminal chat"]
+    user -- "Hey Jarvis..." --> voice["voice.py<br/>wake word, Whisper, TTS"]
+    voice --> agent
     config[".env → neon.config"] -.-> cli
     cli --> agent["neon.core.Agent<br/>agent loop"]
     agent -- "history + skill schemas" --> llm{{"neon.llm.LLMProvider"}}
+    llm --- claude["ClaudeProvider<br/>Anthropic Messages API with tool use"]
     llm --- ollama["OllamaProvider<br/>Ollama /api/chat with tools"]
     llm --- mock["MockProvider<br/>offline rules and test scripts"]
     llm -- "reply, or tool call as JSON" --> agent
@@ -58,7 +88,9 @@ sequenceDiagram
   until the model answers in text. A max-steps guard (`NEON_MAX_STEPS`) stops runaway
   tool loops. Unknown skills and bad arguments are reported back to the model as errors
   so it can correct itself; they never crash Neon.
-- **`neon/llm/`**: the `LLMProvider` interface plus two providers. `OllamaProvider` uses
+- **`neon/llm/`**: the `LLMProvider` interface plus three providers. `ClaudeProvider`
+  calls the Anthropic Messages API with plain `httpx` (no SDK) and converts Neon's history
+  to Claude's `tool_use` / `tool_result` blocks. `OllamaProvider` uses
   `/api/chat` with native tool calling. If a model writes its tool call as JSON in plain
   text instead, Neon parses that leniently, and if a model does not support tools at all,
   Neon describes the tools in the prompt and parses the JSON answer. `MockProvider` is an
@@ -68,7 +100,14 @@ sequenceDiagram
   JSON-schema parameters, which are passed to the model.
 - **`neon/memory/`**: the conversation history, saved to `data/history.json` after every
   turn (atomically, so the file is never half-written).
-- **`cli.py`**: the terminal chat.
+- **`neon/voice/`**: voice mode. `endpoint.py` detects when you start and stop talking,
+  `devices.py` wraps the microphone, the wake word (openWakeWord), speech-to-text
+  (faster-whisper, on your PC) and text-to-speech (edge-tts, with an offline pyttsx3
+  backup), and `assistant.py` is the conversation loop, including follow-up questions
+  without the wake word and spoken confirmations.
+- **`neon/system.py`**: the only place that touches Windows (launching apps, media keys,
+  locking, `shutdown`), so the skills stay simple and the tests can fake it.
+- **`cli.py`**: the terminal chat. **`voice.py`**: voice mode.
 
 ```text
 NEON/
@@ -79,7 +118,12 @@ NEON/
 │   ├── core/              agent loop, system prompt, wiring
 │   ├── llm/               provider interface, Ollama, mock, lenient JSON parsing
 │   ├── memory/            conversation history
-│   └── skills/            registry + built-in skills
+│   ├── skills/            registry + built-in skills (pc.py: Windows control)
+│   ├── voice/             wake word, microphone, speech-to-text, text-to-speech
+│   ├── system.py          OS calls used by the PC skills
+│   └── confirm.py         understanding "yes" / "no"
+├── voice.py               voice mode
+├── start-neon.bat         double-click launcher for voice mode (Windows)
 ├── tests/                 pytest suite (no Ollama or network needed)
 ├── .env.example           copy to .env
 └── pyproject.toml
@@ -87,8 +131,8 @@ NEON/
 
 ## Setup
 
-You need **Python 3.11 or newer** (tested on 3.11 and 3.14) and, for real answers,
-**Ollama**.
+You need **Python 3.11 or newer** (tested on 3.11 and 3.14) and a brain: a **Claude API
+key** or **Ollama**. Voice mode also needs a microphone and speakers.
 
 ### 1. Get the code and install it
 
@@ -120,7 +164,22 @@ python -m pip install -e ".[dev]"
 cp .env.example .env
 ```
 
-### 2. Install Ollama and download a model
+### 2. Choose a brain
+
+**Option A: Claude (recommended).** Smart, follows instructions well, uses tools reliably.
+
+1. Create an API key at <https://console.anthropic.com> and add some credit. API usage is
+   billed separately from a Claude.ai subscription and charged per token; the default
+   `claude-haiku-5-5` is the cheapest choice (check current prices on the console).
+2. In `.env`, set:
+
+   ```ini
+   NEON_PROVIDER=claude
+   ANTHROPIC_API_KEY=sk-ant-...
+   ```
+
+**Option B: a local model with Ollama.** Free and offline, but small models are less
+reliable at picking the right skill.
 
 1. Install Ollama:
    - **Windows / macOS**: download the installer from <https://ollama.com/download> and run it.
@@ -137,7 +196,44 @@ cp .env.example .env
    `NEON_MODEL=qwen3:4b` in `.env`); it is a little larger and slower.
 3. Check that it is there: `ollama list`
 
-### 3. Chat with Neon
+### 3. Turn on voice mode
+
+```powershell
+python -m pip install -e ".[voice]"
+python voice.py
+```
+
+If `pip` fails on `openwakeword` (it can lag behind new Python versions), install the
+rest and use push-to-talk:
+`python -m pip install numpy sounddevice faster-whisper edge-tts miniaudio pyttsx3`, then
+`python voice.py --push-to-talk`.
+
+The first start downloads the speech-recognition model (about 150 MB) and the wake-word
+model. Then say **"Hey Jarvis"**, wait for "(listening...)", and talk:
+
+```text
+NEON v0.2.0 (voice mode)
+Brain: claude (claude-haiku-5-5)
+Say 'hey jarvis' to talk. Say 'goodbye Neon' or press Ctrl+C to quit.
+  (listening...)
+You> open VS Code and play lofi on YouTube
+  [skill] open_app {'name': 'vs code'}
+  [skill] browser_search {'query': 'lofi', 'site': 'youtube'}
+Neon> Done. VS Code is open and the YouTube results for lofi are on screen.
+```
+
+- After Neon answers, it keeps listening for about 4 seconds, so you can ask a follow-up
+  without the wake word.
+- No wake word (or it keeps mishearing)? Use `python voice.py --push-to-talk`.
+- Wrong microphone? Run `python voice.py --list-mics`, then `python voice.py --mic 2`.
+- The wake word and speech recognition run **on your PC**; only the recognized text goes
+  to the brain (Claude or Ollama), and the reply text goes to the voice service
+  (edge-tts, Microsoft) unless you set `NEON_TTS=pyttsx3`.
+
+**Start Neon when you log in:** press `Win + R`, type `shell:startup`, press Enter, and
+put a shortcut to `start-neon.bat` in that folder.
+
+### 4. Or chat in text mode
 
 ```bash
 python cli.py
@@ -182,12 +278,42 @@ settings never get committed.
 
 | Variable         | Default                  | Meaning                                                    |
 | ---------------- | ------------------------ | ---------------------------------------------------------- |
-| `NEON_PROVIDER`  | `ollama`                 | `ollama` for a real model, `mock` for the offline stand-in |
+| `NEON_PROVIDER`  | `ollama`                 | `claude`, `ollama`, or `mock` for the offline stand-in     |
+| `ANTHROPIC_API_KEY` | (none)                | Your Claude API key (for `NEON_PROVIDER=claude`)           |
+| `CLAUDE_MODEL`   | `claude-haiku-5-5`       | Claude model, e.g. `claude-sonnet-5-5` for harder tasks    |
+| `CLAUDE_MAX_TOKENS` | `1024`                | Longest Claude reply                                       |
 | `NEON_MODEL`     | `llama3.2`               | Ollama model name (must be pulled first)                   |
 | `OLLAMA_HOST`    | `http://127.0.0.1:11434` | Where Ollama listens                                       |
 | `OLLAMA_TIMEOUT` | `120`                    | Seconds to wait for an answer (the first can be slow)      |
 | `NEON_DATA_DIR`  | `data`                   | Notes and history; relative to the `.env` file's folder    |
 | `NEON_MAX_STEPS` | `6`                      | Max model calls per message (guards against tool loops)    |
+
+Voice mode settings (all optional):
+
+| Variable                 | Default            | Meaning                                                  |
+| ------------------------ | ------------------ | -------------------------------------------------------- |
+| `NEON_WAKE_WORD`         | `hey_jarvis`       | openWakeWord model name                                  |
+| `NEON_WAKE_THRESHOLD`    | `0.5`              | Higher = fewer false wake-ups                            |
+| `NEON_STT_MODEL`         | `base.en`          | `tiny.en` (fastest) to `small.en` (most accurate)        |
+| `NEON_STT_LANGUAGE`      | `en`               | Language you speak, or `auto` (needs a non-`.en` model)  |
+| `NEON_TTS`               | `edge`             | `edge` (natural, online), `pyttsx3` (offline) or `none`  |
+| `NEON_TTS_VOICE`         | `en-GB-RyanNeural` | Any edge-tts voice, e.g. `en-IN-PrabhatNeural`           |
+| `NEON_MIC_THRESHOLD`     | `400`              | How loud speech must be; raise it in a noisy room        |
+| `NEON_FOLLOW_UP_SECONDS` | `4`                | Follow-up listening window after a reply (`0` = off)     |
+
+### Your own apps
+
+`open_app` knows Notepad, Calculator, Chrome, Edge, VS Code, Spotify, File Explorer,
+Settings, Task Manager, Word, Excel, WhatsApp and more. Add your own in `data/apps.json`:
+
+```json
+{
+  "apps": {
+    "intellij": "C:\\Program Files\\JetBrains\\IntelliJ IDEA 2026.2\\bin\\idea64.exe",
+    "obs": "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe"
+  }
+}
+```
 
 ## Running the tests
 
@@ -266,7 +392,14 @@ The rules:
 - **The first answer is slow or times out**: the model is loading into memory. Wait and try
   again, or raise `OLLAMA_TIMEOUT`.
 - **The model ignores skills or calls the wrong one**: small models vary; try `qwen3:4b`.
-- **Something looks wrong**: run `python cli.py --debug` for detailed logs.
+- **"No Claude API key found" / "rejected the API key"**: put `ANTHROPIC_API_KEY=sk-ant-...`
+  in `.env` (no quotes, no spaces) and check that the key is active in the console.
+- **"out of credit"**: add credit at console.anthropic.com.
+- **Voice: it doesn't hear me**: check the microphone with `--list-mics` / `--mic`, and
+  lower `NEON_MIC_THRESHOLD`. **It cuts me off or never stops**: raise or lower it.
+- **Voice: it wakes up on its own**: raise `NEON_WAKE_THRESHOLD` (for example `0.7`).
+- **Voice: no sound**: edge-tts needs internet; set `NEON_TTS=pyttsx3` for the offline voice.
+- **Something looks wrong**: run `python cli.py --debug` (or `voice.py --debug`) for detailed logs.
 
 ## Your data
 
@@ -276,4 +409,8 @@ Notes live in `data/notes.json` and the conversation history in `data/history.js
 
 ## Roadmap
 
-Voice input and output, a GUI, OS automation, and a real web-search provider.
+- A real web-search skill, so Neon can read results and answer, not just open them
+- A small GUI / tray icon
+- A custom "Hey Neon" wake word (needs training an openWakeWord model)
+- Reminders and timers that speak up on their own
+- File skills: find and open recent files, summarize documents

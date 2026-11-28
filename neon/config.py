@@ -11,14 +11,14 @@ Settings are resolved in this order (first match wins):
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 
-PROVIDERS = ("ollama", "mock")
+PROVIDERS = ("ollama", "claude", "mock")
 
 DEFAULT_PROVIDER = "ollama"
 DEFAULT_MODEL = "llama3.2"
@@ -29,6 +29,8 @@ DEFAULT_DATA_DIR = "data"
 DEFAULT_MAX_STEPS = 6
 DEFAULT_TIMEOUT = 120.0
 OLLAMA_DEFAULT_PORT = 11434
+DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5"
+DEFAULT_CLAUDE_MAX_TOKENS = 1024
 
 
 class ConfigError(ValueError):
@@ -45,11 +47,20 @@ class Settings:
     data_dir: Path = Path(DEFAULT_DATA_DIR)
     max_steps: int = DEFAULT_MAX_STEPS
     request_timeout: float = DEFAULT_TIMEOUT
+    claude_model: str = DEFAULT_CLAUDE_MODEL
+    claude_max_tokens: int = DEFAULT_CLAUDE_MAX_TOKENS
+    # repr=False so the key never shows up in logs or tracebacks.
+    anthropic_api_key: str | None = field(default=None, repr=False)
 
     @property
     def history_file(self) -> Path:
         """Where the conversation history is stored."""
         return self.data_dir / "history.json"
+
+    @property
+    def active_model(self) -> str:
+        """The model name used by the selected provider."""
+        return self.claude_model if self.provider == "claude" else self.model
 
 
 def load_settings(
@@ -110,6 +121,11 @@ def load_settings(
         data_dir=data_dir,
         max_steps=_parse_int("NEON_MAX_STEPS", get("NEON_MAX_STEPS"), DEFAULT_MAX_STEPS, 1, 50),
         request_timeout=_parse_float("OLLAMA_TIMEOUT", get("OLLAMA_TIMEOUT"), DEFAULT_TIMEOUT),
+        claude_model=get("CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL,
+        claude_max_tokens=_parse_int(
+            "CLAUDE_MAX_TOKENS", get("CLAUDE_MAX_TOKENS"), DEFAULT_CLAUDE_MAX_TOKENS, 16, 64000
+        ),
+        anthropic_api_key=get("ANTHROPIC_API_KEY"),
     )
 
 

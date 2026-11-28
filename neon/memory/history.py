@@ -103,6 +103,8 @@ def _clean(message: Any) -> dict[str, Any] | None:
             cleaned["tool_calls"] = copy.deepcopy(calls)
     if message["role"] == "tool" and isinstance(message.get("tool_name"), str):
         cleaned["tool_name"] = message["tool_name"]
+    if message["role"] == "tool" and isinstance(message.get("tool_call_id"), str):
+        cleaned["tool_call_id"] = message["tool_call_id"]
     return cleaned
 
 

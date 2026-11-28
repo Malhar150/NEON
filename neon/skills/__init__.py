@@ -6,6 +6,7 @@ section "Adding a new skill".
 """
 
 from neon.skills.registry import (
+    Confirmer,
     Skill,
     SkillContext,
     SkillDefinitionError,
@@ -17,6 +18,7 @@ from neon.skills.registry import (
 )
 
 __all__ = [
+    "Confirmer",
     "Skill",
     "SkillContext",
     "SkillDefinitionError",
