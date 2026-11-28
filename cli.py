@@ -3,6 +3,7 @@
 
     python cli.py                    # use the settings in .env
     python cli.py --provider mock    # try Neon without Ollama
+    python cli.py --provider claude  # use Claude as the brain (needs ANTHROPIC_API_KEY)
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from neon import __version__
+from neon.confirm import is_yes
 from neon.config import PROVIDERS, ConfigError, load_settings
 from neon.core import Agent, SkillCallRecord, build_agent
 from neon.llm import create_provider
@@ -46,7 +48,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         settings = load_settings(
             args.env_file,
-            overrides={"NEON_PROVIDER": args.provider, "NEON_MODEL": args.model},
+            overrides={
+                "NEON_PROVIDER": args.provider,
+                "NEON_MODEL": args.model,
+                "CLAUDE_MODEL": args.model,
+            },
         )
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
@@ -54,7 +60,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        agent = build_agent(settings, provider=create_provider(settings))
+        agent = build_agent(
+            settings, provider=create_provider(settings), confirm=terminal_confirm
+        )
     except Exception as exc:  # noqa: BLE001 - show a message, not a traceback
         if args.debug:
             raise
@@ -118,6 +126,21 @@ def run_repl(
         for call in result.skill_calls:
             write(format_skill_call(call))
         write(f"{REPLY_PREFIX}{result.reply}")
+
+
+def terminal_confirm(
+    question: str,
+    *,
+    read: Callable[[str], str] = input,
+    write: Callable[[str], None] = print,
+) -> bool:
+    """Ask a yes/no question in the terminal. Anything but a clear yes is a no."""
+    try:
+        answer = read(f"  [confirm] {question} [y/N] ")
+    except (EOFError, KeyboardInterrupt):
+        write("")
+        return False
+    return is_yes(answer)
 
 
 def help_text(agent: Agent) -> str:

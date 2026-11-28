@@ -21,7 +21,11 @@ from neon.skills import (
 )
 from neon.skills.registry import MAX_OUTPUT_CHARS, describe_parameters
 
-BUILTIN_SKILLS = ["add_note", "calculator", "get_datetime", "list_notes", "web_search"]
+BUILTIN_SKILLS = [
+    "add_note", "browser_search", "calculator", "cancel_shutdown", "get_datetime", "list_notes",
+    "lock_pc", "media_control", "open_app", "open_website", "power_off", "system_status",
+    "web_search",
+]
 
 
 def make_registry(*funcs: Any) -> SkillRegistry:

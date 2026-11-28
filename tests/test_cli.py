@@ -56,7 +56,7 @@ def test_scripted_session(
         ],
     )
     assert code == 0
-    assert "NEON v0.1.0 (text mode)" in out
+    assert "NEON v0.2.0 (text mode)" in out
     assert "Model: mock (rule-based)" in out
     assert "Neon> It is Sunday, 4 October 2026, 18:30 local time" in out
     assert '  [skill] calculator {"expression": "(2 + 3) * 4"}' in out
@@ -130,7 +130,7 @@ def test_startup_failure_is_reported(
     def explode(settings: Settings) -> None:
         raise OSError("disk on fire")
 
-    monkeypatch.setattr(cli, "build_agent", lambda settings, provider=None: explode(settings))
+    monkeypatch.setattr(cli, "build_agent", lambda settings, provider=None, **kwargs: explode(settings))
     code, _, err = run_cli(monkeypatch, capsys, tmp_path, ["hi"])
     assert code == 1
     assert "Could not start Neon: disk on fire" in err
@@ -205,7 +205,7 @@ def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as info:
         cli.main(["--version"])
     assert info.value.code == 0
-    assert "NEON 0.1.0" in capsys.readouterr().out
+    assert "NEON 0.2.0" in capsys.readouterr().out
 
 
 def test_cli_as_a_subprocess(tmp_path: Path) -> None:
@@ -232,3 +232,17 @@ def test_cli_as_a_subprocess(tmp_path: Path) -> None:
     assert "Conversation history cleared." in completed.stdout
     assert "Goodbye." in completed.stdout
     assert "Traceback" not in completed.stdout + completed.stderr
+
+
+def test_terminal_confirm() -> None:
+    from cli import terminal_confirm
+
+    asked: list[str] = []
+    assert terminal_confirm("Shut down?", read=lambda prompt: asked.append(prompt) or "y")
+    assert asked == ["  [confirm] Shut down? [y/N] "]
+    assert not terminal_confirm("Shut down?", read=lambda prompt: "")
+
+    def interrupted(prompt: str) -> str:
+        raise KeyboardInterrupt
+
+    assert not terminal_confirm("Shut down?", read=interrupted, write=lambda text: None)

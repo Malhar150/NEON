@@ -12,10 +12,12 @@ from neon.llm.base import (
     ToolCall,
     ToolSchema,
 )
+from neon.llm.claude import ClaudeProvider
 from neon.llm.mock import MockProvider
 from neon.llm.ollama import OllamaProvider
 
 __all__ = [
+    "ClaudeProvider",
     "LLMConnectionError",
     "LLMError",
     "LLMProvider",
@@ -37,6 +39,13 @@ def create_provider(settings: Settings) -> LLMProvider:
         return OllamaProvider(
             model=settings.model,
             host=settings.ollama_host,
+            timeout=settings.request_timeout,
+        )
+    if settings.provider == "claude":
+        return ClaudeProvider(
+            api_key=settings.anthropic_api_key,
+            model=settings.claude_model,
+            max_tokens=settings.claude_max_tokens,
             timeout=settings.request_timeout,
         )
     raise ConfigError(f"unknown provider {settings.provider!r}")

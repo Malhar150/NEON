@@ -99,9 +99,14 @@ class Agent:
                     result = self.skills.execute(call.name, call.arguments)
                     log.debug("skill %s(%r) -> %r", call.name, call.arguments, result)
                     calls.append(SkillCallRecord(call.name, call.arguments, result))
-                    self.memory.add(
-                        {"role": "tool", "content": result.output, "tool_name": call.name}
-                    )
+                    tool_message: Message = {
+                        "role": "tool",
+                        "content": result.output,
+                        "tool_name": call.name,
+                    }
+                    if call.id:
+                        tool_message["tool_call_id"] = call.id
+                    self.memory.add(tool_message)
         except LLMError as exc:
             # Forget the half-finished turn so the saved history stays consistent.
             self.memory.truncate(turn_start)

@@ -110,7 +110,7 @@ def test_relative_data_dir_uses_base_dir(tmp_path: Path) -> None:
 
 
 def test_invalid_provider_is_a_clear_error() -> None:
-    with pytest.raises(ConfigError, match="ollama, mock"):
+    with pytest.raises(ConfigError, match="ollama, claude, mock"):
         load_settings(None, environ={"NEON_PROVIDER": "openai"})
 
 

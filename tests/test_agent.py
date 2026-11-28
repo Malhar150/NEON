@@ -233,7 +233,9 @@ def test_build_agent_wires_everything(tmp_path: Path) -> None:
     assert agent.memory.path == tmp_path / "store" / "history.json"
     assert agent.skills.context.data_dir == tmp_path / "store"
     assert agent.skills.context.settings is settings
-    assert agent.skills.names() == ["add_note", "calculator", "get_datetime", "list_notes", "web_search"]
+    assert {"add_note", "calculator", "get_datetime", "list_notes", "open_app", "power_off"} <= set(
+        agent.skills.names()
+    )
 
     agent.chat("add note wired")
     assert (tmp_path / "store" / "notes.json").exists()

@@ -29,6 +29,11 @@ MAX_OUTPUT_CHARS = 8000
 _NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 _JSON_TYPES = {"string", "number", "integer", "boolean", "array", "object", "null"}
 
+#: Asks the user a yes/no question; returns True only if they agreed.
+Confirmer = Callable[[str], bool]
+#: Builds the confirmation question from a skill's (validated) arguments.
+QuestionBuilder = Callable[[dict[str, Any]], str]
+
 
 class SkillError(Exception):
     """Raise inside a skill to report a problem. The message is shown to the model."""
@@ -63,6 +68,24 @@ class Skill:
     parameters: dict[str, Any]
     func: Callable[..., Any]
     wants_context: bool = False
+    #: None, or a function that builds the yes/no question asked before running.
+    confirm: QuestionBuilder | None = None
+
+    @property
+    def needs_confirmation(self) -> bool:
+        return self.confirm is not None
+
+    def confirmation_question(self, arguments: dict[str, Any]) -> str:
+        if self.confirm is None:
+            return ""
+        try:
+            question = str(self.confirm(arguments)).strip()
+        except Exception:  # noqa: BLE001 - fall back to a generic question
+            question = ""
+        if question:
+            return question
+        shown = ", ".join(f"{key}={value!r}" for key, value in arguments.items())
+        return f"Run {self.name}({shown})?"
 
     def to_tool_schema(self) -> dict[str, Any]:
         """The OpenAI/Ollama-style tool definition passed to the model."""
@@ -81,6 +104,7 @@ def skill(
     *,
     description: str | None = None,
     parameters: dict[str, Any] | None = None,
+    confirm: bool | str | QuestionBuilder = False,
 ) -> Any:
     """Mark a function as a Neon skill.
 
@@ -101,6 +125,9 @@ def skill(
     ``name`` defaults to the function name and ``description`` to its docstring.
     ``parameters`` is a JSON schema for the arguments (no arguments if omitted).
     Add a ``context`` parameter to receive the :class:`SkillContext`.
+    ``confirm`` makes Neon ask the user before the skill runs: ``True`` for a
+    generic question, a string, or a function of the arguments returning the
+    question (for example ``lambda args: f"Shut down in {args['delay']}s?"``).
     The function returns a string (or any JSON-serializable value) for the
     model, and raises :class:`SkillError` to report a problem.
     """
@@ -109,8 +136,10 @@ def skill(
         setattr(func, SKILL_ATTR, _build_skill(func, None, None, None))
         return func
 
+    question = _question_builder(confirm)
+
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        setattr(func, SKILL_ATTR, _build_skill(func, name, description, parameters))
+        setattr(func, SKILL_ATTR, _build_skill(func, name, description, parameters, question))
         return func
 
     return decorator
@@ -121,6 +150,7 @@ def _build_skill(
     name: str | None,
     description: str | None,
     parameters: dict[str, Any] | None,
+    confirm: QuestionBuilder | None = None,
 ) -> Skill:
     if not callable(func):
         raise SkillDefinitionError(f"@skill must decorate a function, not {func!r}")
@@ -172,7 +202,23 @@ def _build_skill(
         parameters=schema,
         func=func,
         wants_context=CONTEXT_PARAM in params,
+        confirm=confirm,
     )
+
+
+def _question_builder(confirm: Any) -> QuestionBuilder | None:
+    if confirm is None or confirm is False:
+        return None
+    if confirm is True:
+        return lambda arguments: ""
+    if isinstance(confirm, str):
+        text = confirm.strip()
+        if not text:
+            raise SkillDefinitionError("confirm must not be an empty string")
+        return lambda arguments: text
+    if callable(confirm):
+        return confirm
+    raise SkillDefinitionError(f"confirm must be a bool, a string or a function, not {confirm!r}")
 
 
 def _check_schema(skill_name: str, parameters: dict[str, Any] | None) -> dict[str, Any]:
@@ -210,8 +256,12 @@ def _check_schema(skill_name: str, parameters: dict[str, Any] | None) -> dict[st
 class SkillRegistry:
     """Holds the available skills and runs them safely."""
 
-    def __init__(self, context: SkillContext | None = None) -> None:
+    def __init__(
+        self, context: SkillContext | None = None, *, confirm: Confirmer | None = None
+    ) -> None:
         self.context = context or SkillContext()
+        #: Asked before skills declared with ``confirm=...`` run. None refuses them.
+        self.confirm = confirm
         self._skills: dict[str, Skill] = {}
         #: Problems met while discovering skills (shown as warnings, never fatal).
         self.load_errors: list[str] = []
@@ -316,6 +366,10 @@ class SkillRegistry:
                 f"Error: invalid arguments for {found.name}: {exc}. "
                 f"Expected: {describe_parameters(found.parameters)}.",
             )
+        if found.needs_confirmation:
+            refusal = self._check_confirmation(found, kwargs)
+            if refusal is not None:
+                return refusal
         if found.wants_context:
             kwargs[CONTEXT_PARAM] = self.context
         try:
@@ -328,6 +382,27 @@ class SkillRegistry:
                 False, f"Error: the {found.name} skill failed ({type(exc).__name__}: {exc})."
             )
         return SkillResult(True, _to_text(value))
+
+
+    def _check_confirmation(self, found: Skill, kwargs: dict[str, Any]) -> SkillResult | None:
+        """None if the user agreed; otherwise the result to report to the model."""
+        if self.confirm is None:
+            return SkillResult(
+                False,
+                f"Error: {found.name} needs the user's confirmation, and there is no way to "
+                "ask for it here, so it was not run.",
+            )
+        question = found.confirmation_question(dict(kwargs))
+        try:
+            agreed = bool(self.confirm(question))
+        except Exception as exc:  # noqa: BLE001 - asking failed: treat as "no"
+            log.debug("Confirmation for %s failed", found.name, exc_info=True)
+            return SkillResult(
+                False, f"Error: could not ask the user to confirm {found.name} ({exc}); not run."
+            )
+        if not agreed:
+            return SkillResult(False, f"The user declined, so {found.name} was not run.")
+        return None
 
 
 def discover_skills(
